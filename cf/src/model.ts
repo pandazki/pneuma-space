@@ -38,15 +38,32 @@ export const DEFAULT_POLICY: Policy = {
   maxFailures: 5, requestsPerDay: 2000, storageBytes: 10 * 1024 * 1024,
 };
 export type Quota = { apps: number; ephemeral: number; awake: number; requestsPerDay: number; storageBytes: number };
-export const DEFAULT_QUOTA: Quota = { apps: 5, ephemeral: 3, awake: 2, requestsPerDay: 10000, storageBytes: 80 * 1024 * 1024 };
-/** A publication holds two copies of a package at once, its text and its parsed files; at 32 MiB they take half of an isolate's 128 MB. */
-export const MAX_PACKAGE_MIB = 32;
-/** Every upload stays counted against its app until the app is purged, so a new app has room for this many packages at the limit. */
-export const PACKAGES_PER_APP = 4;
-/** Null when PNEUMA_SPACE_PACKAGE_MIB is not a whole number from 1 to MAX_PACKAGE_MIB. */
+export const DEFAULT_QUOTA: Quota = { apps: 5, ephemeral: 3, awake: 2, requestsPerDay: 10000, storageBytes: 1024 * 1024 * 1024 };
+/** Whole-number deployment variables, each set by the installer flag of its name; a rerun without the flag keeps the deployed value. */
+export const SETTINGS = {
+  // A publication holds two copies of a package at once, its text and its parsed files; at 32 MiB they take half of an isolate's 128 MB.
+  'package-mib': { variable: 'PNEUMA_SPACE_PACKAGE_MIB', max: 32 },
+  'max-apps': { variable: 'PNEUMA_SPACE_MAX_APPS', max: Number.MAX_SAFE_INTEGER },
+  'max-ephemeral-apps': { variable: 'PNEUMA_SPACE_MAX_EPHEMERAL_APPS', max: Number.MAX_SAFE_INTEGER },
+  'max-awake': { variable: 'PNEUMA_SPACE_MAX_AWAKE', max: Number.MAX_SAFE_INTEGER },
+  'max-requests-per-day': { variable: 'PNEUMA_SPACE_MAX_REQUESTS_PER_DAY', max: Number.MAX_SAFE_INTEGER },
+  'max-storage-gib': { variable: 'PNEUMA_SPACE_MAX_STORAGE_GIB', max: Math.floor(Number.MAX_SAFE_INTEGER / 1024 ** 3) },
+} as const satisfies Record<string, { variable: keyof Env; max: number }>;
+export type Setting = keyof typeof SETTINGS;
+export const MAX_PACKAGE_MIB = SETTINGS['package-mib'].max;
+/** Null when the setting's variable is not a whole number from 1 to its maximum. */
+export function setting(env: Env, name: Setting): number | null {
+  const value = Number(env[SETTINGS[name].variable]);
+  return Number.isSafeInteger(value) && value >= 1 && value <= SETTINGS[name].max ? value : null;
+}
 export function packageBytes(env: Env): number | null {
-  const mib = Number(env.PNEUMA_SPACE_PACKAGE_MIB);
-  return Number.isSafeInteger(mib) && mib >= 1 && mib <= MAX_PACKAGE_MIB ? mib * 1024 * 1024 : null;
+  const mib = setting(env, 'package-mib');
+  return mib === null ? null : mib * 1024 * 1024;
+}
+/** The most an administrator may set each tenant quota to (ADR 0055); null when a variable is invalid. */
+export function quotaMaxima(env: Env): Quota | null {
+  const apps = setting(env, 'max-apps'), ephemeral = setting(env, 'max-ephemeral-apps'), awake = setting(env, 'max-awake'), requestsPerDay = setting(env, 'max-requests-per-day'), gib = setting(env, 'max-storage-gib');
+  return apps === null || ephemeral === null || awake === null || requestsPerDay === null || gib === null ? null : { apps, ephemeral, awake, requestsPerDay, storageBytes: gib * 1024 ** 3 };
 }
 export type User = { id: string; username: string; name: string; platformAdmin: boolean; disabled: boolean; createdAt: number };
 export type Actor = { user: User } & (

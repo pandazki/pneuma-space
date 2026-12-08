@@ -1,6 +1,6 @@
 import { CAPABILITIES, MAX_PACKAGE_MIB, type Actor, type AppPackage, type AppRow, type AppSnapshot, type Artifact, type Manifest, type PackageFile, fail, packageBytes } from './model.ts';
 import { authorizeApp } from './auth.ts';
-import { cellValue, audit } from './directory.ts';
+import { cellValue, audit, usedStorage } from './directory.ts';
 import { nextSchedule } from './cron.ts';
 import { expectKind, statedEphemeral } from './ephemeral.ts';
 import { managerChange, mustName } from './manager.ts';
@@ -10,6 +10,8 @@ import { id, integer, record, safePath, sha, text } from './util.ts';
 const MiB = 1024 * 1024;
 /** runner/package.mjs refuses a larger package, and ADR 0054 keeps that runner image. */
 const BOOT_LIMIT = 4 * MiB;
+/** Every upload stays counted until its app is purged (ADR 0055). */
+const UPLOADS_PER_APP = 200;
 function packageLimit(env: Env): number {
   return packageBytes(env) ?? fail(503, 'package_config', 'PNEUMA_SPACE_PACKAGE_MIB must be a whole number from 1 to ' + MAX_PACKAGE_MIB + '.');
 }
@@ -116,11 +118,12 @@ export async function beginUpload(env: Env, actor: Actor, app: AppRow, body: Rec
   const uploadId = id('up'), key = 'apps/' + app.id + '/uploads/' + uploadId + '.json';
   const ticket = await signR2(env, env.PNEUMA_SPACE_ARTIFACT_BUCKET, key, 'PUT', { contentType: 'application/json', contentLength: bytes, expiresSeconds: 180 });
   const now = Date.now();
-  const result = await env.PNEUMA_SPACE_DB.prepare('INSERT INTO uploads(id,app_id,actor_hash,digest,bytes,manifest_json,generation,object_key,created_at,expires_at,ticket_expires_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM uploads WHERE app_id=? AND expires_at>?)<20 AND (SELECT count(*) FROM uploads WHERE app_id=?)<200 AND (SELECT coalesce(sum(bytes),0) FROM uploads WHERE app_id=?)+?<=(SELECT storage_bytes FROM apps WHERE id=? AND purged_at IS NULL)').bind(uploadId, app.id, actor.hash, digest, bytes, JSON.stringify(manifest), snapshot.generation, key, now, now + 600000, ticket.expiresAt, app.id, now, app.id, app.id, bytes, app.id).run();
+  const result = await env.PNEUMA_SPACE_DB.prepare('INSERT INTO uploads(id,app_id,actor_hash,digest,bytes,manifest_json,generation,object_key,created_at,expires_at,ticket_expires_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM uploads WHERE app_id=? AND expires_at>?)<20 AND (SELECT count(*) FROM uploads WHERE app_id=?)<' + UPLOADS_PER_APP + ' AND EXISTS(SELECT 1 FROM apps WHERE id=? AND purged_at IS NULL) AND ' + usedStorage('?') + '+?<=(SELECT storage_limit FROM tenants WHERE id=?)').bind(uploadId, app.id, actor.hash, digest, bytes, JSON.stringify(manifest), snapshot.generation, key, now, now + 600000, ticket.expiresAt, app.id, now, app.id, app.id, app.tenant_id, app.tenant_id, bytes, app.tenant_id).run();
   if (!result.meta.changes) {
-    const live = await env.PNEUMA_SPACE_DB.prepare('SELECT count(*) AS count FROM uploads WHERE app_id=? AND expires_at>?').bind(app.id, now).first<{ count: number }>();
-    if ((live?.count ?? 0) >= 20) fail(429, 'upload_limit', 'Too many pending uploads. Wait for older tickets to expire.');
-    fail(409, 'artifact_quota', 'The application has reached its retained package storage or upload limit.');
+    const counts = await env.PNEUMA_SPACE_DB.prepare('SELECT (SELECT count(*) FROM uploads WHERE app_id=? AND expires_at>?) AS live,(SELECT count(*) FROM uploads WHERE app_id=?) AS uploads').bind(app.id, now, app.id).first<{ live: number; uploads: number }>();
+    if ((counts?.live ?? 0) >= 20) fail(429, 'upload_limit', 'Too many pending uploads. Wait for older tickets to expire.');
+    if ((counts?.uploads ?? 0) >= UPLOADS_PER_APP) fail(409, 'artifact_quota', 'The application has reached its upload limit of ' + UPLOADS_PER_APP + '.');
+    fail(409, 'storage_quota', 'The space has reached its storage limit.');
   }
   const current = await cellValue<AppSnapshot>(env, app.id, '/inspect');
   if (current.generation !== snapshot.generation || current.status === 'purging' || current.status === 'purged') fail(409, 'app_changed', 'Application changed while preparing this upload.');
@@ -131,9 +134,9 @@ export async function artifactPurgeDeadline(env: Env, appId: string): Promise<nu
   return row?.expires ? row.expires + 2000 : null;
 }
 export async function artifactUsage(env: Env, appId: string) {
-  const row = await env.PNEUMA_SPACE_DB.prepare('SELECT a.storage_bytes,(SELECT coalesce(sum(bytes),0) FROM uploads WHERE app_id=a.id) AS bytes,(SELECT count(*) FROM uploads WHERE app_id=a.id) AS uploads FROM apps a WHERE a.id=?').bind(appId).first<{ storage_bytes: number; bytes: number; uploads: number }>();
+  const row = await env.PNEUMA_SPACE_DB.prepare('SELECT (SELECT coalesce(sum(bytes),0) FROM uploads WHERE app_id=a.id) AS bytes,(SELECT count(*) FROM uploads WHERE app_id=a.id) AS uploads FROM apps a WHERE a.id=?').bind(appId).first<{ bytes: number; uploads: number }>();
   if (!row) fail(404, 'app_not_found', 'Application not found.');
-  return { reservedBytes: row.bytes * 3, limitBytes: row.storage_bytes * 3, uploads: row.uploads, maxUploads: 200 };
+  return { bytes: row.bytes, uploads: row.uploads, maxUploads: UPLOADS_PER_APP };
 }
 export async function publishUpload(env: Env, actor: Actor, app: AppRow, body: Record<string, unknown>, named: string | null, operation: string): Promise<unknown> {
   const uploadId = text(body.uploadId, 'upload', 80), ephemeral = statedEphemeral(body.ephemeral), manager = managerChange(body.manager);

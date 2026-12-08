@@ -1,6 +1,6 @@
 # ADR 0046：Cloudflare 承载面的临时应用和受管应用
 
-状态：接受。2026-11-25。实现 [ADR 0041](0041-cloudflare-m1-plane.md) 第 6 条，修订它的“顺序”：这一步先于自述与授权。语义是 [ADR 0038](0038-ephemeral-apps.md) 和 [ADR 0039](0039-managed-apps.md) 的，本文只记它们在这个承载面上怎样落地、哪里与 Node 网关不同、为什么。
+状态：接受。2026-11-25。第 6 条的存储推导和后果里的默认存储被 [ADR 0055](0055-cloudflare-space-storage-total.md) 取代。实现 [ADR 0041](0041-cloudflare-m1-plane.md) 第 6 条，修订它的“顺序”：这一步先于自述与授权。语义是 [ADR 0038](0038-ephemeral-apps.md) 和 [ADR 0039](0039-managed-apps.md) 的，本文只记它们在这个承载面上怎样落地、哪里与 Node 网关不同、为什么。
 
 ## 背景
 
