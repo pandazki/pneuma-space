@@ -897,6 +897,10 @@ async function directPut(ticket, body) {
 function publishPage(panel,id) {
   append(panel,section(1,tr('发布新版本','Publish a release'),tr('发布保留持久数据。应用包由浏览器直接上传至 R2，平台验证后激活。','Publishing retains durable data. Your browser uploads directly to R2; the platform verifies before activation.'),region(appUrl(id),publishForm,'form',{ once:true })));
 }
+function mustFit(size) {
+  const limit = state.me.limits.packageBytes;
+  if (limit && size > limit) throw new Error(tr(`应用包不能超过 ${limit/1048576} MiB。`,`The application package cannot exceed ${limit/1048576} MiB.`));
+}
 function publishForm(app) {
   if (!mayOperate(app)) return empty(tr('此账号无权发布该项目。','This account cannot publish this project.'));
   if (['purging','purged'].includes(app.status)) return empty(tr('清除中的项目不能发布。','A purging project cannot be published.'));
@@ -906,7 +910,7 @@ function publishForm(app) {
   const entry = input({ value:'server.cjs',required:true,placeholder:'server.cjs' }), capabilities = textarea('{}','mono');
   const raw = textarea('','editor');
   const packageField = fileField('.json,application/json',async file => {
-    if (file.size > 4*1024*1024) throw new Error(tr('应用包不能超过 4 MiB。','The application package cannot exceed 4 MiB.'));
+    mustFit(file.size);
     const text = await file.text(); selectedPackage = JSON.parse(text); raw.value = text;
   });
   function showMode() {
@@ -918,7 +922,7 @@ function publishForm(app) {
     const pkg = mode === 'source' ? { manifest:{ contract:'pneuma-space.cf/1',runtime:'node',entry:entry.value,capabilities:JSON.parse(capabilities.value) },files:[{ path:entry.value,body:text64(source.value),contentType:'text/javascript' }] } : JSON.parse(raw.value || JSON.stringify(selectedPackage));
     if (!pkg || !pkg.manifest || !Array.isArray(pkg.files)) throw new Error(tr('应用包必须包含 manifest 和 files。','The package must contain manifest and files.'));
     const blob = new Blob([JSON.stringify(pkg)],{ type:'application/json' });
-    if (blob.size > 4*1024*1024) throw new Error(tr('应用包不能超过 4 MiB。','The package cannot exceed 4 MiB.'));
+    mustFit(blob.size);
     const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))].map(byte => byte.toString(16).padStart(2,'0')).join('');
     // Every publish states the kind it expects (ADR 0038).
     const kind = app.expiresAt != null ? { ephemeral:true } : {};

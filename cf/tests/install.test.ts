@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 // @ts-expect-error The installer is a plain Node script.
-import { install, generateConfig, workerSecrets, statePaths, columnUpgrades, Stop } from '../scripts/install.mjs';
+import { install, generateConfig, workerSecrets, statePaths, columnUpgrades, parseInstallArgs, Stop } from '../scripts/install.mjs';
 import { account, token, cloudflare, host, writes } from './fake-account.ts';
 
 const cfDir = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
@@ -216,4 +216,21 @@ test('CF-23 a rerun on a deployment installed before data locations were recorde
     assert.equal((await dataOf(stateDir)).location, 'apac');
     assert.ok(!cf.calls.some(call => call.startsWith('POST ') || call === 'wrangler deploy probe'), cf.calls.join('\n'));
   } finally { await done(); }
+});
+
+test('CF-40 the installer sets the package limit from --package-mib and a rerun without it keeps the value', async () => {
+  const { options, stateDir, done } = await host(true, { packageMib: '32' }), cf = cloudflare();
+  const limit = async () => JSON.parse(await readFile(statePaths(stateDir).config, 'utf8')).vars.PNEUMA_SPACE_PACKAGE_MIB;
+  try {
+    await install(options, cf.io);
+    assert.equal(await limit(), '32');
+    await install({ ...options, packageMib: undefined }, cf.io);
+    assert.equal(await limit(), '32');
+  } finally { await done(); }
+});
+
+test('CF-40 the installer refuses a package limit outside 1 to 32 MiB', () => {
+  const args = (value: string) => ['space.example.com', '--prefix', 'space-test', '--package-mib', value];
+  for (const value of ['0', '33', '4.5', '08', 'four']) assert.throws(() => parseInstallArgs(args(value)), Stop, value);
+  assert.equal(parseInstallArgs(args('32')).packageMib, '32');
 });

@@ -27,7 +27,6 @@ async function packageDirectory(directory) {
   await walk(root);
   const pkg = parsePackage({ manifest, files });
   const bytes = Buffer.from(JSON.stringify(pkg));
-  if (bytes.length > 4 * 1024 * 1024) throw new Error('Package exceeds 4 MiB.');
   return { pkg, bytes, digest: createHash('sha256').update(bytes).digest('hex') };
 }
 if (command === 'package') {
@@ -61,7 +60,8 @@ if (command === 'package') {
     if (command === 'publish') {
       const [directory, name] = args;
       if (!directory || !name) throw new Error('Usage: cli.mjs publish DIRECTORY APP_NAME');
-      const packed = await packageDirectory(directory);
+      const packed = await packageDirectory(directory), limit = client.me.limits?.packageBytes;
+      if (limit && packed.bytes.length > limit) throw new Error('The package is ' + Math.ceil(packed.bytes.length / 1048576 * 10) / 10 + ' MiB; the limit is ' + limit / 1048576 + ' MiB.');
       const existing = (await client.api('/tenants/' + tenant + '/apps')).items.find(app => app.name === name);
       const app = existing ?? await client.api('/tenants/' + tenant + '/apps', { name, ...(options.ephemeral && { ephemeral: options.ttl ? { ttlSeconds: Number(options.ttl) } : {} }), ...(manager && { manager }) });
       const ticket = await client.api('/apps/' + app.id + '/uploads', { manifest: packed.pkg.manifest, digest: packed.digest, bytes: packed.bytes.length, ...ephemeral });
