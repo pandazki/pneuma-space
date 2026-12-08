@@ -1,12 +1,12 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { authorizeApp, type CredentialProof } from './auth.ts';
 import { admitRequest, appRow, audit, auditFailure, observeApp, releaseCompute, reserveCompute } from './directory.ts';
-import { artifactPurgeDeadline, prepareUploadArtifact, readPackage } from './artifacts.ts';
+import { artifactPurgeDeadline, prepareUploadArtifact, pruneArtifacts, readPackage } from './artifacts.ts';
 import { NativeResources } from './resources.ts';
 import { nextSchedule } from './cron.ts';
 import { expectKind } from './ephemeral.ts';
 import { NAMED_ACTIONS, managerAfter, mustName } from './manager.ts';
-import { actionScope, fail, HttpError, jobScope, WAKE_PHASES, type Actor, type AppAction, type AppRegistration, type AppSnapshot, type Artifact, type Capability, type Delivery, type EventRow, type ExecutionScope, type Json, type LogRow, type ManagerChange, type Policy, type Release, type Wake } from './model.ts';
+import { actionScope, fail, HttpError, jobScope, WAKE_PHASES, type Actor, type AppAction, type AppRegistration, type AppSnapshot, type Artifact, type Capability, type Delivery, type EventRow, type ExecutionScope, type Json, type LogRow, type ManagerChange, type Policy, type Release, type Wake, setting } from './model.ts';
 import { errorResponse, id, input, integer, json, sha, text } from './util.ts';
 
 type Journal = { previous: Release | null; candidate: Release; key: string };
@@ -179,6 +179,7 @@ export class AppCell extends DurableObject<Env> {
     if (this.state().status === 'removed' || this.state().status === 'purging' || this.state().status === 'purged') fail(409, 'inactive', 'Resume the application before publishing.');
     const committed = this.ctx.storage.kv.get<{ digest: string }>('platform:published:' + key);
     if (committed) { if (committed.digest !== artifact.digest) fail(409, 'idempotency', 'Key was already used for another package.'); return this.snapshot(); }
+    const kept = setting(this.env, 'releases-kept') ?? fail(503, 'release_config', 'PNEUMA_SPACE_RELEASES_KEPT must be a whole number from 1 to 1000.');
     // prepareUploadArtifact verified an upload's package earlier in this serial operation.
     if (uploadId === undefined) await readPackage(this.env, artifact);
     for (const trigger of Object.values(artifact.manifest.capabilities.cron?.triggers ?? {})) if (trigger.schedule) nextSchedule(trigger.schedule, Date.now());
@@ -225,8 +226,16 @@ export class AppCell extends DurableObject<Env> {
     this.save(state);
     this.ctx.storage.kv.put('platform:published:' + key, { digest: artifact.digest, uploadId });
     this.event('published', 'Published release ' + candidate.number);
+    await this.retainReleases(kept);
     await this.arm();
     return this.snapshot();
+  }
+  /** Keeps the newest releases, the current one among them, and deletes what only older ones used (ADR 0056); what fails to go goes at the next publication. */
+  private async retainReleases(count: number): Promise<void> {
+    const releases = Array.from(this.ctx.storage.kv.list<Release>({ prefix: 'platform:release:' }));
+    for (const [key] of releases.slice(0, -count)) this.ctx.storage.kv.delete(key);
+    try { await pruneArtifacts(this.env, this.state().id, new Set(releases.slice(-count).map(([, release]) => release.digest))); }
+    catch (error) { this.event('prune-failed', error instanceof Error ? error.message : 'Cleanup failed.'); }
   }
   private schedule(release: Release | null): Record<string, number> {
     // An ephemeral app's triggers run on demand only, so no schedule of the app it previews fires from it (ADR 0038).

@@ -504,7 +504,7 @@ function inventory(value) {
       [tr('对象','Objects'),inventoryLine(value.objects?.count,value.objects?.bytes)],
       [tr('存储 / 上限','Storage / limit'),[bytes(value.storageBytes),' / ',bytes(value.limitBytes)]],
       [tr('已上传的包','Uploaded packages'),value.artifacts ? bytes(value.artifacts.bytes) : null],
-      [tr('累计上传','Lifetime uploads'),value.artifacts ? [number(value.artifacts.uploads),' / ',number(value.artifacts.maxUploads)] : null],
+      [tr('保留的上传','Kept uploads'),value.artifacts ? number(value.artifacts.uploads) : null],
     ]),
     value.db?.tables?.length ? h('div',{ class:'toolbar' },h('span',{ class:'hint' },tr('数据表','Tables')),value.db.tables.map(table => chip(table.name))) : null);
 }
@@ -528,8 +528,7 @@ const labels = {
   storageBytes:['存储字节','Storage bytes'],
   artifacts:['应用制品','Application artifacts'],
   limitBytes:['字节上限','Byte limit'],
-  uploads:['累计上传','Lifetime uploads'],
-  maxUploads:['上传上限','Upload limit'],
+  uploads:['保留的上传','Kept uploads'],
   requestsPerDay:['每日请求','Requests per day'],
   createdAt:['创建时间','Created'],
   observedAt:['观察时间','Observed'],

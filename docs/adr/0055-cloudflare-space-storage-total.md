@@ -1,6 +1,6 @@
 # ADR 0055：Cloudflare 承载面上空间的存储是一个总量，配额的上限由部署设定
 
-状态：接受。2026-12-08。取代 [ADR 0046](0046-cloudflare-ephemeral-and-managed-apps.md) 第 6 条里的存储推导和它后果里的默认存储；修订 [CF 应用契约](../../cf/docs/app-contract.md) 中包计入哪里、`/admin/tenants/:id` 的取值范围。
+状态：接受。2026-12-08。包计入到何时、每个应用 200 次上传两处被 [ADR 0056](0056-cloudflare-release-retention.md) 取代。取代 [ADR 0046](0046-cloudflare-ephemeral-and-managed-apps.md) 第 6 条里的存储推导和它后果里的默认存储；修订 [CF 应用契约](../../cf/docs/app-contract.md) 中包计入哪里、`/admin/tenants/:id` 的取值范围。
 
 ## 背景
 

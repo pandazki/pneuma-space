@@ -59,7 +59,7 @@ before(async () => {
     durableObjects: { PNEUMA_SPACE_APPS: { className: 'AppCell', useSQLite: true } },
     d1Databases: ['PNEUMA_SPACE_DB'], r2Buckets: ['PNEUMA_SPACE_ARTIFACTS', 'PNEUMA_SPACE_OBJECTS'],
     serviceBindings: { PNEUMA_SPACE_UI: async (request: Request) => new Response('asset ' + new URL(request.url).pathname) },
-    bindings: { PNEUMA_SPACE_CONTROL_ORIGIN: origin, PNEUMA_SPACE_MAX_ACCOUNTS: '100', PNEUMA_SPACE_R2_ACCESS_KEY_ID: 'test-key', PNEUMA_SPACE_R2_SECRET_ACCESS_KEY: 'test-secret', PNEUMA_SPACE_ACCOUNT_ID: '00000000000000000000000000000000', PNEUMA_SPACE_ARTIFACT_BUCKET: 'artifacts', PNEUMA_SPACE_EPHEMERAL_TTL_SECONDS: '600', PNEUMA_SPACE_EPHEMERAL_MAX_TTL_SECONDS: '3600', PNEUMA_SPACE_PACKAGE_MIB: '32', PNEUMA_SPACE_MAX_APPS: '1000', PNEUMA_SPACE_MAX_EPHEMERAL_APPS: '100', PNEUMA_SPACE_MAX_AWAKE: '20', PNEUMA_SPACE_MAX_REQUESTS_PER_DAY: '100000000', PNEUMA_SPACE_MAX_STORAGE_GIB: '1024' },
+    bindings: { PNEUMA_SPACE_CONTROL_ORIGIN: origin, PNEUMA_SPACE_MAX_ACCOUNTS: '100', PNEUMA_SPACE_R2_ACCESS_KEY_ID: 'test-key', PNEUMA_SPACE_R2_SECRET_ACCESS_KEY: 'test-secret', PNEUMA_SPACE_ACCOUNT_ID: '00000000000000000000000000000000', PNEUMA_SPACE_ARTIFACT_BUCKET: 'artifacts', PNEUMA_SPACE_EPHEMERAL_TTL_SECONDS: '600', PNEUMA_SPACE_EPHEMERAL_MAX_TTL_SECONDS: '3600', PNEUMA_SPACE_PACKAGE_MIB: '32', PNEUMA_SPACE_MAX_APPS: '1000', PNEUMA_SPACE_MAX_EPHEMERAL_APPS: '100', PNEUMA_SPACE_MAX_AWAKE: '20', PNEUMA_SPACE_MAX_REQUESTS_PER_DAY: '100000000', PNEUMA_SPACE_MAX_STORAGE_GIB: '1024', PNEUMA_SPACE_RELEASES_KEPT: '16' },
   }));
   const db = await mf.getD1Database('PNEUMA_SPACE_DB');
   await db.exec((await readFile(new URL('../schema.sql', import.meta.url).pathname, 'utf8')).replace(/\n/g, ' '));
@@ -485,6 +485,36 @@ test('CF-41 a tenant quota may be set up to the deployment maximum, and one abov
   assert.equal((await request('/admin/tenants/' + client.tenant, owner, { quota }, 'PATCH')).status, 200);
   const above = await request('/admin/tenants/' + client.tenant, owner, { quota: { ...quota, apps: 1001 } }, 'PATCH');
   assert.deepEqual([above.status, (await above.json() as { error: { message: string } }).error.message], [400, 'Invalid application limit (0 to 1000).']);
+});
+test('CF-42 an app keeps its newest releases, and an older release, its package, its upload record and an abandoned upload go with their storage', async () => {
+  const client = await identity(), app = await created(client), db = await mf.getD1Database('PNEUMA_SPACE_DB');
+  const bucket = await mf.getR2Bucket('PNEUMA_SPACE_ARTIFACTS') as unknown as R2Bucket;
+  // Ten minutes on: every upload so far is past its publication window.
+  const later = () => db.prepare('UPDATE uploads SET expires_at=0 WHERE app_id=?').bind(app.id).run();
+  const digests: string[] = [];
+  for (let i = 0; i < 19; i++) {
+    if (i === 18) { await upload(client, app); await later(); }
+    const { uploadId, digest } = await upload(client, app);
+    assert.equal((await request('/apps/' + app.id + '/releases', client, { uploadId })).status, 200);
+    digests.push(digest);
+    await later();
+  }
+  const kept = digests.slice(3).sort();
+  assert.deepEqual((await detail(client, app)).releases.map(r => (r as { number: number }).number).sort((a, b) => a - b), Array.from({ length: 16 }, (_, i) => i + 4));
+  const rows = (await db.prepare('SELECT digest,bytes FROM uploads WHERE app_id=?').bind(app.id).all<{ digest: string; bytes: number }>()).results;
+  assert.deepEqual(rows.map(row => row.digest).sort(), kept);
+  const listed = await bucket.list({ prefix: 'apps/' + app.id + '/artifacts/', delimiter: '/' });
+  assert.deepEqual(listed.delimitedPrefixes.map(prefix => prefix.split('/').at(-2)).sort(), kept);
+  assert.equal((await bucket.list({ prefix: 'apps/' + app.id + '/uploads/' })).objects.length, 16);
+  const usage = await (await request('/tenants/' + client.tenant + '/usage', client)).json() as { used: { storageBytes: number } };
+  assert.equal(usage.used.storageBytes, 10 * 1024 * 1024 + rows.reduce((sum, row) => sum + row.bytes, 0));
+  assert.equal((await request('/apps/' + app.id + '/actions', client, { type: 'rollback', release: 3 })).status, 404);
+  assert.equal((await request('/apps/' + app.id + '/actions', client, { type: 'rollback', release: 4 })).status, 200);
+});
+test('CF-42 an app takes an upload after 200 others', async () => {
+  const client = await identity(), app = await created(client), db = await mf.getD1Database('PNEUMA_SPACE_DB');
+  await db.batch(Array.from({ length: 200 }, (_, i) => db.prepare('INSERT INTO uploads(id,app_id,actor_hash,digest,bytes,manifest_json,generation,object_key,created_at,expires_at,ticket_expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind('up_' + randomBytes(8).toString('hex'), app.id, 'earlier', 'b'.repeat(64), 1, '{}', 0, 'apps/' + app.id + '/uploads/earlier-' + i + '.json', 0, 0, 0)));
+  assert.equal((await upload(client, app)).response.status, 201);
 });
 test('CF-29 a new space fits its whole application and ephemeral quotas in its default storage', async () => {
   const client = await identity();
