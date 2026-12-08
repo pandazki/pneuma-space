@@ -1,4 +1,4 @@
-import { DEFAULT_POLICY, HttpError, type Actor, type AppRow, type AppSnapshot, type AppRegistration, fail } from './model.ts';
+import { DEFAULT_POLICY, HttpError, PACKAGES_PER_APP, packageBytes, type Actor, type AppRow, type AppSnapshot, type AppRegistration, fail } from './model.ts';
 import { authorizeApp, requireAdmin, tenantRole } from './auth.ts';
 import { ttlSeconds } from './ephemeral.ts';
 import { managerAfter, managerChange } from './manager.ts';
@@ -67,10 +67,13 @@ export async function createApp(env: Env, actor: Actor, tenantId: string, body: 
   if (row && (row.name !== name || (row.expires_at === null) !== (ttl === null))) fail(409, 'idempotency', 'This operation key was used for another application.');
   if (!row) {
     const appId = id('a'), now = Date.now(), ephemeral = Number(ttl !== null);
-    const tenant = await env.PNEUMA_SPACE_DB.prepare('SELECT storage_limit,apps_limit FROM tenants WHERE id=?').bind(tenantId).first<{ storage_limit: number; apps_limit: number }>();
+    const tenant = await env.PNEUMA_SPACE_DB.prepare('SELECT storage_limit,apps_limit,ephemeral_limit FROM tenants WHERE id=?').bind(tenantId).first<{ storage_limit: number; apps_limit: number; ephemeral_limit: number }>();
     if (!tenant) fail(404, 'tenant_not_found', 'Space not found.');
     // An ephemeral app's allocation is derived as a durable app's and counts toward storage as usual (ADR 0046).
-    const bytes = Math.min(DEFAULT_POLICY.storageBytes, Math.floor(tenant.storage_limit / Math.max(tenant.apps_limit, 1)));
+    // Never less than before the limit was a setting; room for PACKAGES_PER_APP packages where the space's storage, shared by every app it may hold (CF-29), allows it.
+    const before = Math.min(DEFAULT_POLICY.storageBytes, Math.floor(tenant.storage_limit / Math.max(tenant.apps_limit, 1)));
+    const room = Math.min(PACKAGES_PER_APP * (packageBytes(env) ?? 0), Math.floor(tenant.storage_limit / Math.max(tenant.apps_limit + tenant.ephemeral_limit, 1)));
+    const bytes = Math.max(before, room);
     try {
       const created = await env.PNEUMA_SPACE_DB.prepare('INSERT INTO apps(id,name,tenant_id,owner_id,origin,created_at,create_key,storage_bytes,expires_at,manager_name,manager_url) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM apps WHERE tenant_id=? AND ' + HOLDS_SLOT + ' AND (expires_at IS NOT NULL)=?)<(SELECT CASE WHEN ?=1 THEN ephemeral_limit ELSE apps_limit END FROM tenants WHERE id=?) AND (SELECT coalesce(sum(storage_bytes),0) FROM apps WHERE tenant_id=? AND purged_at IS NULL)+?<=(SELECT storage_limit FROM tenants WHERE id=?)').bind(appId, name, tenantId, actor.user.id, appId, now, operation, bytes, ttl === null ? null : now + ttl * 1000, manager?.name ?? null, manager?.url ?? null, tenantId, ephemeral, ephemeral, tenantId, tenantId, bytes, tenantId).run();
       if (!created.meta.changes) fail(409, ephemeral ? 'ephemeral_quota' : 'app_quota', ephemeral ? 'The space has reached its ephemeral application or allocated storage limit.' : 'The space has reached its application or allocated storage limit.');

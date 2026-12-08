@@ -41,6 +41,8 @@ export type Quota = { apps: number; ephemeral: number; awake: number; requestsPe
 export const DEFAULT_QUOTA: Quota = { apps: 5, ephemeral: 3, awake: 2, requestsPerDay: 10000, storageBytes: 80 * 1024 * 1024 };
 /** A publication holds two copies of a package at once, its text and its parsed files; at 32 MiB they take half of an isolate's 128 MB. */
 export const MAX_PACKAGE_MIB = 32;
+/** Every upload stays counted against its app until the app is purged, so a new app has room for this many packages at the limit. */
+export const PACKAGES_PER_APP = 4;
 /** Null when PNEUMA_SPACE_PACKAGE_MIB is not a whole number from 1 to MAX_PACKAGE_MIB. */
 export function packageBytes(env: Env): number | null {
   const mib = Number(env.PNEUMA_SPACE_PACKAGE_MIB);
