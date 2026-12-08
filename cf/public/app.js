@@ -406,7 +406,7 @@ function usagePanel(usage) {
     [tr('临时项目','Ephemeral projects'),usage.used.ephemeral,usage.quota.ephemeral,number],
     [tr('运行名额','Runtime slots'),usage.used.awake,usage.quota.awake,number],
     [tr('今日请求','Requests today'),usage.requestsToday,usage.quota.requestsPerDay,number],
-    [tr('预留存储','Reserved storage'),usage.used.storageBytes,usage.quota.storageBytes,bytes],
+    [tr('已用存储','Used storage'),usage.used.storageBytes,usage.quota.storageBytes,bytes],
   ];
   return h('div',{ class:'usage-panel' },h('div',{ class:'capacity-grid' },dimensions.map(([label,used,limit,format]) => {
     const ratio = limit > 0 ? used / limit : used > 0 ? 1 : 0;
@@ -503,7 +503,7 @@ function inventory(value) {
       [tr('文件','Files'),inventoryLine(value.files?.count,value.files?.bytes)],
       [tr('对象','Objects'),inventoryLine(value.objects?.count,value.objects?.bytes)],
       [tr('存储 / 上限','Storage / limit'),[bytes(value.storageBytes),' / ',bytes(value.limitBytes)]],
-      [tr('应用制品 / 上限','Artifacts / limit'),value.artifacts ? [bytes(value.artifacts.reservedBytes),' / ',bytes(value.artifacts.limitBytes)] : null],
+      [tr('已上传的包','Uploaded packages'),value.artifacts ? bytes(value.artifacts.bytes) : null],
       [tr('累计上传','Lifetime uploads'),value.artifacts ? [number(value.artifacts.uploads),' / ',number(value.artifacts.maxUploads)] : null],
     ]),
     value.db?.tables?.length ? h('div',{ class:'toolbar' },h('span',{ class:'hint' },tr('数据表','Tables')),value.db.tables.map(table => chip(table.name))) : null);
@@ -527,7 +527,6 @@ const labels = {
   awake:['运行中','Awake'],
   storageBytes:['存储字节','Storage bytes'],
   artifacts:['应用制品','Application artifacts'],
-  reservedBytes:['预留字节','Reserved bytes'],
   limitBytes:['字节上限','Byte limit'],
   uploads:['累计上传','Lifetime uploads'],
   maxUploads:['上传上限','Upload limit'],
@@ -1222,11 +1221,11 @@ function tenantsPage(content) {
       [tr('项目 / 配额','Apps / quota')]:`${number(tenant.used.apps)} / ${number(tenant.quota.apps)}`,
       [tr('临时项目 / 配额','Ephemeral apps / quota')]:`${number(tenant.used.ephemeral)} / ${number(tenant.quota.ephemeral)}`,
       [tr('运行预留 / 配额','Compute reservations / quota')]:`${number(tenant.used.awake)} / ${number(tenant.quota.awake)}`,
-      [tr('存储预留 / 配额','Reserved storage / quota')]:`${bytes(tenant.used.storageBytes)} / ${bytes(tenant.quota.storageBytes)}`,
+      [tr('已用存储 / 配额','Used storage / quota')]:`${bytes(tenant.used.storageBytes)} / ${bytes(tenant.quota.storageBytes)}`,
       [tr('每日请求配额','Daily request quota')]:number(tenant.quota.requestsPerDay),
     }))));
   }
-  append(content,[pagehead(tr('租户与配额','Tenants & quotas'),tr('存储用量在此表示预留额度，不是数据库实测大小。','Storage usage here represents reserved capacity, not measured database size.')),section(1,tr('租户','Tenants'),tr('配额修改即时提交给服务端。','Quota changes are submitted to the server immediately.'),region('/admin/tenants',response => pager('/admin/tenants',response,draw),'list'))]);
+  append(content,[pagehead(tr('租户与配额','Tenants & quotas'),tr('已用存储是各应用的数据额度加上传过的包，不是实测大小。','Used storage is each app\'s data allocation plus the packages uploaded to it, not a measured size.')),section(1,tr('租户','Tenants'),tr('配额修改即时提交给服务端。','Quota changes are submitted to the server immediately.'),region('/admin/tenants',response => pager('/admin/tenants',response,draw),'list'))]);
 }
 function resourcesPage(content) {
   append(content,[pagehead(tr('平台资源','Platform resources'),tr('Cloudflare 绑定、资源清单与已采集的状态。','Cloudflare bindings, resource inventory and collected state.'),refreshButton()),section(1,tr('实际资源','Observed resources'),tr('未采集的指标不显示为正常，也不生成估算值。','Uncollected metrics are not reported as healthy or replaced with estimates.'),region('/admin/resources',resources => h('div',{ class:'card' },recordCards(resources)),'facts'))]);

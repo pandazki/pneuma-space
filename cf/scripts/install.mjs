@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { MAX_PACKAGE_MIB } from '../src/model.ts';
+import { SETTINGS } from '../src/model.ts';
 
 const CF_DIR = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 const API = 'https://api.cloudflare.com/client/v4';
@@ -19,23 +19,28 @@ const CLOCK_MARGIN_MS = 300000;
 /** schema.sql's triggers refuse UPDATE and DELETE on it. */
 const APPEND_ONLY = 'audit';
 export const LOCATIONS = ['wnam', 'enam', 'weur', 'eeur', 'apac', 'oc'];
-const USAGE = 'Usage: node cf/scripts/install.mjs CONTROL_DOMAIN --prefix PREFIX [--owner USERNAME] [--account ACCOUNT_ID] [--package-mib N] [--location HINT | --relocate HINT [--yes] | --remove-previous]';
+const USAGE = 'Usage: node cf/scripts/install.mjs CONTROL_DOMAIN --prefix PREFIX [--owner USERNAME] [--account ACCOUNT_ID] ' + Object.keys(SETTINGS).map(name => '[--' + name + ' N]').join(' ') + ' [--location HINT | --relocate HINT [--yes] | --remove-previous]';
 
 export class Stop extends Error {}
 
 export function parseInstallArgs(argv, home = homedir()) {
   let parsed;
-  try { parsed = parseArgs({ args: argv, allowPositionals: true, options: { prefix: { type: 'string' }, owner: { type: 'string' }, account: { type: 'string' }, 'package-mib': { type: 'string' }, location: { type: 'string' }, relocate: { type: 'string' }, yes: { type: 'boolean' }, 'remove-previous': { type: 'boolean' } } }); }
+  try { parsed = parseArgs({ args: argv, allowPositionals: true, options: { prefix: { type: 'string' }, owner: { type: 'string' }, account: { type: 'string' }, ...Object.fromEntries(Object.keys(SETTINGS).map(name => [name, { type: 'string' }])), location: { type: 'string' }, relocate: { type: 'string' }, yes: { type: 'boolean' }, 'remove-previous': { type: 'boolean' } } }); }
   catch (error) { throw new Stop(error.message + '\n' + USAGE); }
   const domain = parsed.positionals[0]?.toLowerCase(), { prefix, location, relocate, yes = false, 'remove-previous': removePrevious = false } = parsed.values;
   if (parsed.positionals.length !== 1 || !prefix || [location, relocate, removePrevious || undefined].filter(Boolean).length > 1 || (yes && !relocate)) throw new Stop(USAGE);
   if (!/^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain)) throw new Stop('Give a domain name such as space.example.com, not ' + JSON.stringify(domain) + '.');
   if (!/^[a-z](?:[a-z0-9-]{0,51}[a-z0-9])$/.test(prefix)) throw new Stop('Use a prefix of 2 to 53 lowercase letters, digits or hyphens that starts with a letter; it names the Worker, D1 database and R2 buckets.');
   if (parsed.values.owner !== undefined && !/^[a-z][a-z0-9_-]{2,31}$/.test(parsed.values.owner)) throw new Stop('Use an owner username of 3 to 32 lowercase letters, digits, hyphens or underscores that starts with a letter.');
-  const packageMib = parsed.values['package-mib'];
-  if (packageMib !== undefined && !(/^[1-9]\d*$/.test(packageMib) && Number(packageMib) <= MAX_PACKAGE_MIB)) throw new Stop('Use a package limit of 1 to ' + MAX_PACKAGE_MIB + ' MiB, not ' + JSON.stringify(packageMib) + '.');
+  const settings = {};
+  for (const [name, { max }] of Object.entries(SETTINGS)) {
+    const value = parsed.values[name];
+    if (value === undefined) continue;
+    if (!(/^[1-9]\d*$/.test(value) && Number(value) <= max)) throw new Stop('Use --' + name + ' with a whole number from 1 to ' + max + ', not ' + JSON.stringify(value) + '.');
+    settings[name] = value;
+  }
   for (const hint of [location, relocate]) if (hint !== undefined && !LOCATIONS.includes(hint)) throw new Stop('Use one of the location hints ' + LOCATIONS.join(', ') + ', not ' + JSON.stringify(hint) + '.');
-  return { domain, prefix, owner: parsed.values.owner, account: parsed.values.account, packageMib, location, relocate, yes, removePrevious, stateDir: join(home, '.pneuma-space', 'hosts', domain) };
+  return { domain, prefix, owner: parsed.values.owner, account: parsed.values.account, settings, location, relocate, yes, removePrevious, stateDir: join(home, '.pneuma-space', 'hosts', domain) };
 }
 
 export const statePaths = stateDir => ({ config: join(stateDir, 'wrangler.json'), token: join(stateDir, 'api-token'), secrets: join(stateDir, 'worker-secrets.json'), owner: join(stateDir, 'owner.json'), data: join(stateDir, 'data.json') });
@@ -50,14 +55,14 @@ function tokenLink(prefix) {
   return 'https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=' + encodeURIComponent(JSON.stringify(keys)) + '&name=' + encodeURIComponent(prefix);
 }
 
-export function generateConfig(template, { cfDir, prefix, domain, accountId, databaseId, names = resourceNames(prefix), packageMib }) {
+export function generateConfig(template, { cfDir, prefix, domain, accountId, databaseId, names = resourceNames(prefix), settings = {} }) {
   const config = structuredClone(template);
   delete config.$schema;
   Object.assign(config, { name: prefix, account_id: accountId, main: join(cfDir, config.main), build: { ...config.build, cwd: cfDir } });
   Object.assign(config.vars, {
     PNEUMA_SPACE_CONTROL_ORIGIN: 'https://' + domain, PNEUMA_SPACE_ACCOUNT_ID: accountId,
     PNEUMA_SPACE_ARTIFACT_BUCKET: names.artifacts, PNEUMA_SPACE_OBJECT_BUCKET: names.objects,
-    ...(packageMib !== undefined && { PNEUMA_SPACE_PACKAGE_MIB: packageMib }),
+    ...Object.fromEntries(Object.entries(settings).map(([name, value]) => [SETTINGS[name].variable, value])),
   });
   config.d1_databases[0] = { ...config.d1_databases[0], database_name: names.database, database_id: databaseId };
   config.r2_buckets = config.r2_buckets.map(bucket => ({ ...bucket, bucket_name: bucket.binding === 'PNEUMA_SPACE_ARTIFACTS' ? names.artifacts : names.objects }));
@@ -636,8 +641,10 @@ export async function install(options, io = nodeIo, cfDir = CF_DIR) {
     coloLocations: JSON.parse(await readFile(join(cfDir, 'scripts/colo-locations.json'), 'utf8')),
     cors: { artifacts: artifactCors(JSON.parse(await readFile(join(cfDir, 'deploy/artifact-cors.json'), 'utf8')), origin), objects: JSON.parse(await readFile(join(cfDir, 'deploy/object-cors.json'), 'utf8')) },
   };
-  const packageMib = options.packageMib ?? (await readJson(paths.config))?.vars.PNEUMA_SPACE_PACKAGE_MIB;
-  const write = (names, databaseId) => writePrivate(paths.config, JSON.stringify(generateConfig(template, { cfDir, ...options, accountId, databaseId, names, packageMib }), null, 2) + '\n');
+  const previous = (await readJson(paths.config))?.vars ?? {};
+  const kept = Object.entries(SETTINGS).filter(([, { variable }]) => variable in previous).map(([name, { variable }]) => [name, previous[variable]]);
+  const settings = { ...Object.fromEntries(kept), ...options.settings };
+  const write = (names, databaseId) => writePrivate(paths.config, JSON.stringify(generateConfig(template, { cfDir, ...options, accountId, databaseId, names, settings }), null, 2) + '\n');
   if (!await claimNames(io, options, paths, accountId, session, token)) await write(undefined, template.d1_databases[0].database_id);
   if (options.removePrevious) return removePrevious(ctx);
   let data = await readJson(paths.data) ?? await adopt(ctx), entry;

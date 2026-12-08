@@ -219,12 +219,12 @@ test('CF-23 a rerun on a deployment installed before data locations were recorde
 });
 
 test('CF-40 the installer sets the package limit from --package-mib and a rerun without it keeps the value', async () => {
-  const { options, stateDir, done } = await host(true, { packageMib: '32' }), cf = cloudflare();
+  const { options, stateDir, done } = await host(true, { settings: { 'package-mib': '32' } }), cf = cloudflare();
   const limit = async () => JSON.parse(await readFile(statePaths(stateDir).config, 'utf8')).vars.PNEUMA_SPACE_PACKAGE_MIB;
   try {
     await install(options, cf.io);
     assert.equal(await limit(), '32');
-    await install({ ...options, packageMib: undefined }, cf.io);
+    await install({ ...options, settings: {} }, cf.io);
     assert.equal(await limit(), '32');
   } finally { await done(); }
 });
@@ -232,5 +232,22 @@ test('CF-40 the installer sets the package limit from --package-mib and a rerun 
 test('CF-40 the installer refuses a package limit outside 1 to 32 MiB', () => {
   const args = (value: string) => ['space.example.com', '--prefix', 'space-test', '--package-mib', value];
   for (const value of ['0', '33', '4.5', '08', 'four']) assert.throws(() => parseInstallArgs(args(value)), Stop, value);
-  assert.equal(parseInstallArgs(args('32')).packageMib, '32');
+  assert.equal(parseInstallArgs(args('32')).settings['package-mib'], '32');
+});
+
+test('CF-41 the installer sets a quota maximum from its flag, a rerun without it keeps the value, and the others come from the template', async () => {
+  const { options, stateDir, done } = await host(true, { settings: { 'max-apps': '5000' } }), cf = cloudflare();
+  const vars = async () => JSON.parse(await readFile(statePaths(stateDir).config, 'utf8')).vars;
+  try {
+    await install(options, cf.io);
+    await install({ ...options, settings: {} }, cf.io);
+    const { PNEUMA_SPACE_MAX_APPS, PNEUMA_SPACE_MAX_STORAGE_GIB } = await vars();
+    assert.deepEqual([PNEUMA_SPACE_MAX_APPS, PNEUMA_SPACE_MAX_STORAGE_GIB], ['5000', '1024']);
+  } finally { await done(); }
+});
+
+test('CF-41 the installer refuses a quota maximum that is not a whole number from 1', () => {
+  const args = (value: string) => ['space.example.com', '--prefix', 'space-test', '--max-storage-gib', value];
+  for (const value of ['0', '-1', '4.5', '08', 'lots', String(2 ** 53)]) assert.throws(() => parseInstallArgs(args(value)), Stop, value);
+  assert.equal(parseInstallArgs(args('4096')).settings['max-storage-gib'], '4096');
 });

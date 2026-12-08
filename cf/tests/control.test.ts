@@ -59,7 +59,7 @@ before(async () => {
     durableObjects: { PNEUMA_SPACE_APPS: { className: 'AppCell', useSQLite: true } },
     d1Databases: ['PNEUMA_SPACE_DB'], r2Buckets: ['PNEUMA_SPACE_ARTIFACTS', 'PNEUMA_SPACE_OBJECTS'],
     serviceBindings: { PNEUMA_SPACE_UI: async (request: Request) => new Response('asset ' + new URL(request.url).pathname) },
-    bindings: { PNEUMA_SPACE_CONTROL_ORIGIN: origin, PNEUMA_SPACE_MAX_ACCOUNTS: '100', PNEUMA_SPACE_R2_ACCESS_KEY_ID: 'test-key', PNEUMA_SPACE_R2_SECRET_ACCESS_KEY: 'test-secret', PNEUMA_SPACE_ACCOUNT_ID: '00000000000000000000000000000000', PNEUMA_SPACE_ARTIFACT_BUCKET: 'artifacts', PNEUMA_SPACE_EPHEMERAL_TTL_SECONDS: '600', PNEUMA_SPACE_EPHEMERAL_MAX_TTL_SECONDS: '3600', PNEUMA_SPACE_PACKAGE_MIB: '32' },
+    bindings: { PNEUMA_SPACE_CONTROL_ORIGIN: origin, PNEUMA_SPACE_MAX_ACCOUNTS: '100', PNEUMA_SPACE_R2_ACCESS_KEY_ID: 'test-key', PNEUMA_SPACE_R2_SECRET_ACCESS_KEY: 'test-secret', PNEUMA_SPACE_ACCOUNT_ID: '00000000000000000000000000000000', PNEUMA_SPACE_ARTIFACT_BUCKET: 'artifacts', PNEUMA_SPACE_EPHEMERAL_TTL_SECONDS: '600', PNEUMA_SPACE_EPHEMERAL_MAX_TTL_SECONDS: '3600', PNEUMA_SPACE_PACKAGE_MIB: '32', PNEUMA_SPACE_MAX_APPS: '1000', PNEUMA_SPACE_MAX_EPHEMERAL_APPS: '100', PNEUMA_SPACE_MAX_AWAKE: '20', PNEUMA_SPACE_MAX_REQUESTS_PER_DAY: '100000000', PNEUMA_SPACE_MAX_STORAGE_GIB: '1024' },
   }));
   const db = await mf.getD1Database('PNEUMA_SPACE_DB');
   await db.exec((await readFile(new URL('../schema.sql', import.meta.url).pathname, 'utf8')).replace(/\n/g, ' '));
@@ -221,8 +221,8 @@ test('CF-03 another tenant cannot reach an app by its path or its control API', 
 });
 test('CF-20 artifact reservations are atomic and expiry cannot release retained bytes', async () => {
   const client = await identity(), db = await mf.getD1Database('PNEUMA_SPACE_DB');
-  await db.prepare('UPDATE tenants SET storage_limit=1024,apps_limit=1 WHERE id=?').bind(client.tenant).run();
   const app = await (await request('/tenants/' + client.tenant + '/apps', client, { name: 'artifact-limit' })).json() as { id: string };
+  await db.prepare('UPDATE tenants SET storage_limit=? WHERE id=?').bind(10 * 1024 * 1024 + 1024, client.tenant).run();
   const manifest = { contract: 'pneuma-space.cf/1', runtime: 'static', entry: 'public/index.html', capabilities: { static: { dir: 'public' } } };
   const body = { manifest, digest: 'a'.repeat(64), bytes: 768 };
   assert.equal((await request('/apps/' + app.id + '/uploads', client, { ...body, bytes: 1025 })).status, 409);
@@ -235,10 +235,8 @@ test('CF-20 artifact reservations are atomic and expiry cannot release retained 
   await db.prepare('UPDATE uploads SET expires_at=0 WHERE app_id=?').bind(app.id).run();
   assert.equal((await request('/apps/' + app.id + '/uploads', client, body)).status, 409);
   assert.equal((await bucket.head(key))?.size, 768);
-  const state = await (await request('/apps/' + app.id + '/state', client)).json() as { artifacts: { reservedBytes: number; limitBytes: number; uploads: number } };
-  assert.equal(state.artifacts.reservedBytes, 2304);
-  assert.equal(state.artifacts.limitBytes, 3072);
-  assert.equal(state.artifacts.uploads, 1);
+  const state = await (await request('/apps/' + app.id + '/state', client)).json() as { artifacts: { bytes: number; uploads: number } };
+  assert.deepEqual([state.artifacts.bytes, state.artifacts.uploads], [768, 1]);
 });
 
 type App = { id: string; name: string; status: string; createdAt: number; expiresAt: number | null; manager: { name: string; url: string | null } | null; releases: unknown[]; current: { number: number } | null; policy: { idleSeconds: number } };
@@ -289,13 +287,8 @@ test('CF-06 a release from an upload serves every file of its static directory',
   assert.equal((await request('/apps/' + app.id + '/releases', client, { uploadId })).status, 200);
   for (const path of paths) assert.equal(await (await mf.dispatchFetch(origin + '/apps/' + app.name + '/' + path, { headers: { cookie: client.cookie } })).text(), 'File ' + path);
 });
-test('CF-40 a new app has room for four packages at the limit within its share of the space, and one at the limit whose static directory holds a 23 MiB file publishes it byte for byte', async () => {
-  const client = await identity(), db = await mf.getD1Database('PNEUMA_SPACE_DB'), blob = randomBytes(23 * 1024 * 1024);
-  assert.equal((await db.prepare('SELECT storage_bytes AS bytes FROM apps WHERE id=?').bind((await created(client)).id).first())?.bytes, 10 * 1024 * 1024);
-  // The owner raises the space's storage under Tenants & quotas.
-  await db.prepare('UPDATE tenants SET storage_limit=? WHERE id=?').bind(1024 * 1024 * 1024, client.tenant).run();
-  const app = await created(client);
-  assert.equal((await db.prepare('SELECT storage_bytes AS bytes FROM apps WHERE id=?').bind(app.id).first())?.bytes, 4 * 32 * 1024 * 1024);
+test('CF-40 a package at the limit whose static directory holds a 23 MiB file publishes it byte for byte', async () => {
+  const client = await identity(), blob = randomBytes(23 * 1024 * 1024), app = await created(client);
   const files = [{ path: 'public/index.html', body: Buffer.from('Page').toString('base64'), contentType: 'text/html' }, { path: 'public/blob.bin', body: blob.toString('base64'), contentType: 'application/octet-stream' }];
   const filler = { path: 'public/filler.bin', body: '', contentType: 'application/octet-stream' }, room = 32 * 1024 * 1024 - Buffer.byteLength(JSON.stringify({ manifest: page, files: [...files, filler] }));
   files.push({ ...filler, body: randomBytes(Math.floor(room / 4) * 3).toString('base64') });
@@ -468,9 +461,30 @@ test('CF-29 an ending ephemeral app keeps its name and storage until its cleanup
   await request('/apps/' + app.id + '/actions', client, { type: 'discard' });
   const create = async (name: string) => (await request('/tenants/' + client.tenant + '/apps', client, { name, ephemeral: {} })).json() as Promise<{ error: { code: string } }>;
   const taken = await create(app.name);
-  // The ending app still holds 10 MiB, so under a 10 MiB limit the 2 MiB a new app takes does not fit.
+  // The ending app still holds its 10 MiB, so under a 10 MiB limit a new app's 10 MiB does not fit.
   await db.prepare('UPDATE tenants SET storage_limit=? WHERE id=?').bind(10 * 1024 * 1024, client.tenant).run();
   assert.deepEqual([taken.error.code, (await create('other-' + randomBytes(4).toString('hex'))).error.code], ['app_exists', 'ephemeral_quota']);
+});
+test('CF-41 a new app reserves 10 MiB whatever the quotas, its packages count against the space and not the app, and an upload past the space answers 409 and reserves nothing', async () => {
+  const client = await identity(), db = await mf.getD1Database('PNEUMA_SPACE_DB'), MiB = 1024 * 1024;
+  await db.prepare('UPDATE tenants SET apps_limit=50 WHERE id=?').bind(client.tenant).run();
+  const app = await created(client);
+  assert.equal((await db.prepare('SELECT storage_bytes AS bytes FROM apps WHERE id=?').bind(app.id).first())?.bytes, 10 * MiB);
+  const ticket = (bytes: number) => request('/apps/' + app.id + '/uploads', client, { manifest: page, digest: 'a'.repeat(64), bytes });
+  assert.equal((await ticket(11 * MiB)).status, 201);
+  const usage = async () => await (await request('/tenants/' + client.tenant + '/usage', client)).json() as { quota: Record<string, number>; used: { storageBytes: number } };
+  assert.equal((await usage()).used.storageBytes, 21 * MiB);
+  const storage = async (bytes: number) => (await request('/admin/tenants/' + client.tenant, owner, { quota: { ...(await usage()).quota, storageBytes: bytes } }, 'PATCH')).status;
+  assert.deepEqual([await storage(21 * MiB - 1), await storage(22 * MiB)], [409, 200]);
+  const refused = await ticket(MiB + 1);
+  assert.deepEqual([refused.status, (await refused.json() as { error: { code: string } }).error.code], [409, 'storage_quota']);
+  assert.equal((await usage()).used.storageBytes, 21 * MiB);
+});
+test('CF-41 a tenant quota may be set up to the deployment maximum, and one above it answers 400 naming the range', async () => {
+  const client = await identity(), quota = { apps: 1000, ephemeral: 100, awake: 20, requestsPerDay: 100000000, storageBytes: 1024 ** 4 };
+  assert.equal((await request('/admin/tenants/' + client.tenant, owner, { quota }, 'PATCH')).status, 200);
+  const above = await request('/admin/tenants/' + client.tenant, owner, { quota: { ...quota, apps: 1001 } }, 'PATCH');
+  assert.deepEqual([above.status, (await above.json() as { error: { message: string } }).error.message], [400, 'Invalid application limit (0 to 1000).']);
 });
 test('CF-29 a new space fits its whole application and ephemeral quotas in its default storage', async () => {
   const client = await identity();
