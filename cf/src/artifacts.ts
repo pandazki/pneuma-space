@@ -61,7 +61,8 @@ export function parsePackage(value: unknown): AppPackage {
     const file = record(value), path = safePath(file.path);
     if (seen.has(path)) fail(400, 'package', 'Duplicate package path.');
     seen.add(path);
-    if (typeof file.body !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(file.body)) fail(400, 'package', 'File body must be base64.');
+    // Not /^(?:[A-Za-z0-9+/]{4})*…$/: its backtracking overflows V8's stack on a body of about 5 MiB.
+    if (typeof file.body !== 'string' || file.body.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.body)) fail(400, 'package', 'File body must be base64.');
     size += file.body.length;
     if (size > PACKAGE_LIMIT) fail(413, 'package', 'Package is too large.');
     files.push({ path, body: file.body, contentType: text(file.contentType ?? 'application/octet-stream', 'content type', 150) });
@@ -73,14 +74,19 @@ export function parsePackage(value: unknown): AppPackage {
 export async function readPackage(env: Env, artifact: Artifact): Promise<AppPackage> {
   return checkPackage(await env.PNEUMA_SPACE_ARTIFACTS.get(artifact.key), artifact);
 }
-function packageJson(bytes: Uint8Array): unknown {
-  try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { return fail(400, 'package', 'Package is not valid JSON.'); }
+/** The bytes are unreachable once decoded and the text once parsed, so at most two copies of the package are alive. */
+async function packageValue(object: R2ObjectBody, digest: string): Promise<unknown> {
+  const json = await packageText(object, digest);
+  try { return JSON.parse(json); } catch { return fail(400, 'package', 'Package is not valid JSON.'); }
+}
+async function packageText(object: R2ObjectBody, digest: string): Promise<string> {
+  const bytes = new Uint8Array(await object.arrayBuffer());
+  if (await sha(bytes) !== digest) fail(409, 'digest', 'Package checksum does not match.');
+  return new TextDecoder().decode(bytes);
 }
 async function checkPackage(object: R2ObjectBody | null, artifact: Artifact): Promise<AppPackage> {
   if (!object || object.size > PACKAGE_LIMIT || object.size !== artifact.bytes) fail(409, 'artifact', 'Application package is missing or has changed.');
-  const bytes = new Uint8Array(await object.arrayBuffer());
-  if (await sha(bytes) !== artifact.digest) fail(409, 'digest', 'Application package checksum does not match.');
-  const parsed = parsePackage(packageJson(bytes));
+  const parsed = parsePackage(await packageValue(object, artifact.digest));
   if (JSON.stringify(parsed.manifest) !== JSON.stringify(artifact.manifest)) fail(409, 'manifest', 'Package manifest does not match its release.');
   return parsed;
 }
@@ -134,18 +140,15 @@ export async function prepareUploadArtifact(env: Env, actor: Actor, appId: strin
   const key = 'apps/' + appId + '/artifacts/' + upload.digest + '/package.json';
   const artifact: Artifact = { digest: upload.digest, bytes: upload.bytes, key, manifest };
   const stored = await env.PNEUMA_SPACE_ARTIFACTS.get(key);
-  let pkg: AppPackage, copy: Promise<unknown> | null = null;
+  let pkg: AppPackage;
   if (stored) pkg = await checkPackage(stored, artifact);
   else {
     if (upload.expires_at < Date.now()) fail(409, 'upload_expired', 'Upload has expired.');
     const object = await env.PNEUMA_SPACE_ARTIFACTS.get(upload.object_key);
     if (!object || object.size !== upload.bytes || object.size > PACKAGE_LIMIT) fail(409, 'upload_missing', 'Package upload is missing or has an unexpected size.');
-    const bytes = new Uint8Array(await object.arrayBuffer());
-    if (await sha(bytes) !== upload.digest) fail(409, 'digest', 'Package checksum does not match.');
-    pkg = parsePackage(packageJson(bytes));
+    pkg = parsePackage(await packageValue(object, upload.digest));
     if (JSON.stringify(pkg.manifest) !== JSON.stringify(manifest)) fail(409, 'manifest', 'Uploaded manifest does not match.');
     await authorizeApp(env, actor, appId, 'publish');
-    copy = env.PNEUMA_SPACE_ARTIFACTS.put(key, bytes, { httpMetadata: { contentType: 'application/json' }, onlyIf: { etagDoesNotMatch: '*' } });
   }
   const dir = manifest.capabilities.static?.dir;
   let code: Promise<unknown> | null = null;
@@ -157,9 +160,12 @@ export async function prepareUploadArtifact(env: Env, actor: Actor, appId: strin
     code = env.PNEUMA_SPACE_ARTIFACTS.put(artifact.code.key, bytes, { httpMetadata: { contentType: 'application/json' }, onlyIf: { etagDoesNotMatch: '*' } });
   }
   // The writes are create-only under the digest, so their order does not matter, and in sequence their R2 round trips add up. All settle before a failure answers.
+  // The package is copied as a stream, so its bytes are not held beside the parsed files; R2 refuses a body whose SHA-256 is not the verified digest.
   // Not Uint8Array.from(atob(body), fn): it first builds a JavaScript array with one element per byte, about 25 MiB of heap for a 3 MiB file.
-  const writes = await Promise.allSettled([copy, code, ...(dir ? pkg.files.filter(file => file.path.startsWith(dir + '/')).map(file =>
-    env.PNEUMA_SPACE_ARTIFACTS.put('apps/' + appId + '/artifacts/' + artifact.digest + '/static/' + file.path.slice(dir.length + 1), Uint8Array.fromBase64(file.body), { httpMetadata: { contentType: file.contentType }, onlyIf: { etagDoesNotMatch: '*' } })) : [])]);
+  const writes = await Promise.allSettled([
+    stored ? null : env.PNEUMA_SPACE_ARTIFACTS.get(upload.object_key).then(object => env.PNEUMA_SPACE_ARTIFACTS.put(key, (object ?? fail(409, 'upload_missing', 'Package upload is missing or has an unexpected size.')).body, { httpMetadata: { contentType: 'application/json' }, onlyIf: { etagDoesNotMatch: '*' }, sha256: upload.digest })),
+    code, ...(dir ? pkg.files.filter(file => file.path.startsWith(dir + '/')).map(file =>
+      env.PNEUMA_SPACE_ARTIFACTS.put('apps/' + appId + '/artifacts/' + artifact.digest + '/static/' + file.path.slice(dir.length + 1), Uint8Array.fromBase64(file.body), { httpMetadata: { contentType: file.contentType }, onlyIf: { etagDoesNotMatch: '*' } })) : [])]);
   for (const write of writes) if (write.status === 'rejected') throw write.reason;
   return artifact;
 }
