@@ -36,6 +36,8 @@ Every HTTP admission rechecks the credential. App responses carry `Server-Timing
 
 Control APIs use /api/v1, JSON errors with error.code/message, and list envelopes with items and optional nextCursor. An unexpected failure answers 500 `internal` with error.requestId; when it ends a mutation, the audit keeps that id as `request.error` (result `error`) with the route, the app when known, and the error's name and message. Mutations accept Idempotency-Key. Tokens have tenant, action, expiry and optional app restrictions, never platform/account/purge authority; `remove` also discards an ephemeral app.
 
+Audit reads return the recorded IDs and detail alongside current directory names (`actorName`, `tenantName`, `appName`), each null when unavailable to the caller. A discarded project's name resolves by its original ID.
+
 | API suffix | Behavior |
 | --- | --- |
 | /auth/login, /auth/redeem, /auth/logout; /me | Login with account/key; redeem invite/username/name and return accessKey once; current user, tenant roles, CSRF, and `limits.packageBytes`, the package limit in bytes (null while misconfigured), so a client refuses an oversized package before it creates an app. |

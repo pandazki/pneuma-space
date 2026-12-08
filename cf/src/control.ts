@@ -17,17 +17,21 @@ function page<T>(rows: T[], start: number) {
   return { items: rows.slice(0, 100), ...(rows.length > 100 ? { nextCursor: String(start + 100) } : {}) };
 }
 async function auditPage(env: Env, actor: Actor, url: URL, tenantId?: string): Promise<Response> {
-  const start = offset(url);
-  let sql = 'SELECT id,at,user_id AS actorId,tenant_id AS tenantId,app_id AS appId,action,result,detail FROM audit';
+  const start = offset(url), role = tenantId ? await tenantRole(env, actor, tenantId) : 'admin';
+  let sql = `SELECT e.id,e.at,e.user_id AS actorId,e.tenant_id AS tenantId,e.app_id AS appId,e.action,e.result,e.detail,
+    u.name AS actorName,t.name AS tenantName,p.name AS appName FROM audit e
+    LEFT JOIN tenants t ON t.id=e.tenant_id
+    LEFT JOIN users u ON u.id=e.user_id`;
+  if (!actor.user.platformAdmin) sql += ' AND EXISTS(SELECT 1 FROM memberships m WHERE m.tenant_id=e.tenant_id AND m.user_id=u.id)';
+  sql += ' LEFT JOIN apps p ON p.id=e.app_id';
   const args: (string | number)[] = [];
   if (tenantId) {
-    const role = await tenantRole(env, actor, tenantId);
-    sql += ' WHERE tenant_id=?'; args.push(tenantId);
-    if (role !== 'admin') {
-      sql += ' AND (user_id=? OR app_id IN(SELECT id FROM apps WHERE owner_id=?))'; args.push(actor.user.id, actor.user.id);
-    }
+    sql += ' AND p.tenant_id=e.tenant_id';
+    if (role !== 'admin') { sql += ' AND p.owner_id=?'; args.push(actor.user.id); }
+    sql += ' WHERE e.tenant_id=?'; args.push(tenantId);
+    if (role !== 'admin') { sql += ' AND (e.user_id=? OR p.id IS NOT NULL)'; args.push(actor.user.id); }
   }
-  const rows = await env.PNEUMA_SPACE_DB.prepare(sql + ' ORDER BY at DESC,id LIMIT 101 OFFSET ?').bind(...args, start).all();
+  const rows = await env.PNEUMA_SPACE_DB.prepare(sql + ' ORDER BY e.at DESC,e.id LIMIT 101 OFFSET ?').bind(...args, start).all();
   return json(page(rows.results, start));
 }
 async function updateAccount(env: Env, actor: Actor, accountId: string, body: Record<string, unknown>): Promise<Response> {
