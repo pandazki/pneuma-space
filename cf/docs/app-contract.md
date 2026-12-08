@@ -2,7 +2,7 @@
 
 The Cloudflare plane implements pneuma-space.cf/1 under [ADR 0042](../../docs/adr/0042-cloudflare-edition.md). The Docker and Kubernetes planes implement [contract 1](../../docs/app-contract.md) instead; an app targets one of the two. It provides native APIs, not PostgreSQL, Redis or POSIX protocol compatibility.
 
-An application package is JSON with manifest and files. Each file has a normalized relative path, base64 body and contentType. Limit: 4 MiB, 256 files, no duplicate paths or dot segments. Publication verifies SHA-256. The manifest uses contract pneuma-space.cf/1, runtime node or static, entry, and capabilities. The capability catalog and command shapes live in [model.ts](../src/model.ts).
+An application package is JSON with manifest and files. Each file has a normalized relative path, base64 body and contentType. Limits: 256 files, no duplicate paths or dot segments, and `PNEUMA_SPACE_PACKAGE_MIB` MiB, a whole number from 1 to 32 that the installer's `--package-mib` sets (4 by default). A larger package answers 413 `package_too_large`, stating its size and the limit in MiB, at the upload ticket and at publication, rollback included; another value of the variable answers 503 `package_config`. The runner boots at most 4 MiB, so a Node app's files outside its static directory, or its whole package without one, answer the same 413 above 4 MiB. Publication verifies SHA-256. The manifest uses contract pneuma-space.cf/1, runtime node or static, entry, and capabilities. The capability catalog and command shapes live in [model.ts](../src/model.ts).
 
 An app admits at most 200 upload tickets over its lifetime. Their declared package bytes together cannot exceed its allocated native-data capacity. Each ticket reserves three times its size for staged bytes, immutable code and decoded static files, so the separate artifact pool is bounded at three times that capacity. Expiry and failed publication keep reservations; purge releases the pool. The state inventory reports these conservative reservations separately from application data.
 
@@ -38,7 +38,7 @@ Control APIs use /api/v1, JSON errors with error.code/message, and list envelope
 
 | API suffix | Behavior |
 | --- | --- |
-| /auth/login, /auth/redeem, /auth/logout; /me | Login with account/key; redeem invite/username/name and return accessKey once; current user, tenant roles, CSRF. |
+| /auth/login, /auth/redeem, /auth/logout; /me | Login with account/key; redeem invite/username/name and return accessKey once; current user, tenant roles, CSRF, and `limits.packageBytes`, the package limit in bytes (null while misconfigured), so a client refuses an oversized package before it creates an app. |
 | /admin/overview, /accounts, /tenants, /apps, /resources, /audit | Platform-admin views, with actual observed data. |
 | /admin/invitations | List, create with expiresAt, revoke by ID. New URL is shown once. |
 | /admin/accounts/:id, /admin/tenants/:id | PATCH account state/admin role or tenant quotas (`apps`, `ephemeral`, `awake`, `requestsPerDay`, `storageBytes`). Preserve the last administrator. |

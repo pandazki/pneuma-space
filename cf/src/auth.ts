@@ -1,4 +1,4 @@
-import { ACTIONS, DEFAULT_QUOTA, type Action, type Actor, type AppRow, type Role, type User, fail } from './model.ts';
+import { ACTIONS, DEFAULT_QUOTA, type Action, type Actor, type AppRow, type Role, type User, fail, packageBytes } from './model.ts';
 import { cookie, id, input, integer, json, secret, sha, text } from './util.ts';
 
 const CONTROL_COOKIE = '__Host-pneuma-space-control';
@@ -78,7 +78,7 @@ export async function me(env: Env, actor: Actor) {
     id: row.id, name: row.name, role: row.role,
     quota: { apps: row.apps_limit, ephemeral: row.ephemeral_limit, awake: row.awake_limit, requestsPerDay: row.requests_limit, storageBytes: row.storage_limit },
   }));
-  return { user: actor.user, platformAdmin: actor.kind === 'session' && actor.user.platformAdmin, tenants, csrf: actor.kind === 'session' ? actor.csrf : null };
+  return { user: actor.user, platformAdmin: actor.kind === 'session' && actor.user.platformAdmin, tenants, csrf: actor.kind === 'session' ? actor.csrf : null, limits: { packageBytes: packageBytes(env) } };
 }
 async function createSession(env: Env, userId: string): Promise<{ actor: Actor; key: string }> {
   const key = secret(), hash = await sha(key), csrf = secret(), now = Date.now();

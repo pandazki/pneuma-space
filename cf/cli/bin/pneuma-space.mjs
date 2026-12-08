@@ -21,10 +21,7 @@ export async function packageApp(directory){
       if(info.isSymbolicLink())throw Error('Application files must not be symlinks: '+path);
       if(entry.name.startsWith('.')||entry.name==='node_modules'||/^(AGENTS|CLAUDE|GEMINI)\.md$/.test(entry.name)||/\.(?:pem|key)$/.test(entry.name))throw Error('Keep credentials, instructions and development files outside app/: '+path);
       if(info.isDirectory())await walk(full,path+'/');
-      else if(info.isFile()){
-        if(info.size>3*1024*1024)throw Error('File is too large: '+path);
-        files.push({path,body:(await readFile(full)).toString('base64'),contentType:mime[extname(path)]||'application/octet-stream'});
-      }
+      else if(info.isFile())files.push({path,body:(await readFile(full)).toString('base64'),contentType:mime[extname(path)]||'application/octet-stream'});
     }
   }
   const source=await lstat(join(directory,'app'));
@@ -37,7 +34,6 @@ export async function packageApp(directory){
   for(const name of declared)if(!handled.includes(name))throw Error(`pneuma-space.json declares the job ${name}, but app/jobs/${name}.mjs is missing.`);
   for(const name of handled)if(!declared.includes(name))throw Error(`app/jobs/${name}.mjs is not declared. Add "${name}":{"schedule":"MINUTE HOUR DAY MONTH WEEKDAY"} (UTC), or "${name}":{} to run it only on demand, under capabilities.cron.triggers in pneuma-space.json. Every .mjs file directly in app/jobs/ is a job; keep shared code elsewhere.`);
   const bytes=Buffer.from(JSON.stringify({manifest,files}));
-  if(bytes.length>4*1024*1024)throw Error('The application package exceeds 4 MiB. Bundle dependencies and remove unused files.');
   return {manifest,bytes,digest:digest(bytes)};
 }
 function apiClient(credentials){

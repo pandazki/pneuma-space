@@ -8,7 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 let mf: Miniflare;
 const origin = 'https://space.test';
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-type Client = { id: string; tenant: string; cookie: string; csrf: string };
+type Client = { id: string; tenant: string; cookie: string; csrf: string; key: string };
 type Value = { user: { id: string; platformAdmin: boolean }; tenants: { id: string }[]; csrf: string; accessKey: string; url: string; id: string; token: string; items: { id: string }[] };
 let owner: Client;
 async function request(path: string, client?: Client, body?: unknown, method = body === undefined ? 'GET' : 'POST', extra: Record<string, string> = {}) {
@@ -26,7 +26,7 @@ async function identity(admin = false): Promise<Client> {
     db.prepare("INSERT INTO memberships(tenant_id,user_id,role) VALUES(?,?,'admin')").bind(tenant, id),
     db.prepare('INSERT INTO sessions(hash,user_id,csrf,created_at,expires_at) VALUES(?,?,?,1,?)').bind(hash(session), id, csrf, Date.now() + 3600000),
   ]);
-  return { id, tenant, cookie: '__Host-pneuma-space-control=' + session, csrf };
+  return { id, tenant, cookie: '__Host-pneuma-space-control=' + session, csrf, key };
 }
 async function invite(): Promise<string> {
   const response = await request('/admin/invitations', owner, {});
@@ -51,15 +51,15 @@ async function staticApp(client: Client) {
 }
 before(async () => {
   const bundled = await build({ entryPoints: [new URL('../src/worker.ts', import.meta.url).pathname], bundle: true, write: false, format: 'esm', platform: 'browser', target: 'esnext', external: ['cloudflare:workers'] });
-  // A Cloudflare isolate's 128 MiB is shared with other objects. With 16 MiB, a release at the package limit fits only if it holds no per-byte or repeated copies of the package.
-  process.env.MINIFLARE_WORKERD_V8_FLAGS = '--max-old-space-size=16';
+  // A Cloudflare isolate's 128 MiB is shared with other objects. With 72 MiB, a release at the 32 MiB package limit fits only if its heap holds at most two copies of the package and no per-byte copy of a file; the bound does not see ArrayBuffers.
+  process.env.MINIFLARE_WORKERD_V8_FLAGS = '--max-old-space-size=72';
   mf = new Miniflare(convertV4MiniflareOptions({
     name: 'control-tests', modules: true, script: bundled.outputFiles[0].text,
     compatibilityDate: '2026-11-13', compatibilityFlags: ['nodejs_compat'],
     durableObjects: { PNEUMA_SPACE_APPS: { className: 'AppCell', useSQLite: true } },
     d1Databases: ['PNEUMA_SPACE_DB'], r2Buckets: ['PNEUMA_SPACE_ARTIFACTS', 'PNEUMA_SPACE_OBJECTS'],
     serviceBindings: { PNEUMA_SPACE_UI: async (request: Request) => new Response('asset ' + new URL(request.url).pathname) },
-    bindings: { PNEUMA_SPACE_CONTROL_ORIGIN: origin, PNEUMA_SPACE_MAX_ACCOUNTS: '100', PNEUMA_SPACE_R2_ACCESS_KEY_ID: 'test-key', PNEUMA_SPACE_R2_SECRET_ACCESS_KEY: 'test-secret', PNEUMA_SPACE_ACCOUNT_ID: '00000000000000000000000000000000', PNEUMA_SPACE_ARTIFACT_BUCKET: 'artifacts', PNEUMA_SPACE_EPHEMERAL_TTL_SECONDS: '600', PNEUMA_SPACE_EPHEMERAL_MAX_TTL_SECONDS: '3600' },
+    bindings: { PNEUMA_SPACE_CONTROL_ORIGIN: origin, PNEUMA_SPACE_MAX_ACCOUNTS: '100', PNEUMA_SPACE_R2_ACCESS_KEY_ID: 'test-key', PNEUMA_SPACE_R2_SECRET_ACCESS_KEY: 'test-secret', PNEUMA_SPACE_ACCOUNT_ID: '00000000000000000000000000000000', PNEUMA_SPACE_ARTIFACT_BUCKET: 'artifacts', PNEUMA_SPACE_EPHEMERAL_TTL_SECONDS: '600', PNEUMA_SPACE_EPHEMERAL_MAX_TTL_SECONDS: '3600', PNEUMA_SPACE_PACKAGE_MIB: '32' },
   }));
   const db = await mf.getD1Database('PNEUMA_SPACE_DB');
   await db.exec((await readFile(new URL('../schema.sql', import.meta.url).pathname, 'utf8')).replace(/\n/g, ' '));
@@ -289,12 +289,56 @@ test('CF-06 a release from an upload serves every file of its static directory',
   assert.equal((await request('/apps/' + app.id + '/releases', client, { uploadId })).status, 200);
   for (const path of paths) assert.equal(await (await mf.dispatchFetch(origin + '/apps/' + app.name + '/' + path, { headers: { cookie: client.cookie } })).text(), 'File ' + path);
 });
-test('CF-06 a package at the size limit whose static directory holds a 3 MiB file publishes it byte for byte', async () => {
-  const client = await identity(), app = await created(client), blob = randomBytes(3 * 1024 * 1024 - 1024);
-  const { uploadId } = await upload(client, app, {}, {}, [{ path: 'public/index.html', body: Buffer.from('Page').toString('base64'), contentType: 'text/html' }, { path: 'public/blob.bin', body: blob.toString('base64'), contentType: 'application/octet-stream' }]);
-  assert.equal((await request('/apps/' + app.id + '/releases', client, { uploadId })).status, 200);
+test('CF-40 a package at the package limit whose static directory holds a 23 MiB file publishes it byte for byte', async () => {
+  const client = await identity(), app = await created(client), blob = randomBytes(23 * 1024 * 1024);
+  // No API gives an app more than its 10 MiB allocation, which every upload draws on (CF-20).
+  await (await mf.getD1Database('PNEUMA_SPACE_DB')).prepare('UPDATE apps SET storage_bytes=? WHERE id=?').bind(32 * 1024 * 1024, app.id).run();
+  const files = [{ path: 'public/index.html', body: Buffer.from('Page').toString('base64'), contentType: 'text/html' }, { path: 'public/blob.bin', body: blob.toString('base64'), contentType: 'application/octet-stream' }];
+  const filler = { path: 'public/filler.bin', body: '', contentType: 'application/octet-stream' }, room = 32 * 1024 * 1024 - Buffer.byteLength(JSON.stringify({ manifest: page, files: [...files, filler] }));
+  files.push({ ...filler, body: randomBytes(Math.floor(room / 4) * 3).toString('base64') });
+  const { uploadId } = await upload(client, app, {}, {}, files);
+  assert.ok(uploadId, 'upload refused');
+  const published = await request('/apps/' + app.id + '/releases', client, { uploadId });
+  assert.equal(published.status, 200, await published.clone().text());
   const served = await mf.dispatchFetch(origin + '/apps/' + app.name + '/blob.bin', { headers: { cookie: client.cookie } });
   assert.ok(Buffer.from(await served.arrayBuffer()).equals(blob));
+});
+test('CF-40 an upload ticket over the package limit answers 413 stating the size and the limit, and reserves nothing', async () => {
+  const client = await identity(), app = await created(client);
+  const response = await request('/apps/' + app.id + '/uploads', client, { manifest: page, digest: hash('oversized'), bytes: 32 * 1024 * 1024 + 1 });
+  assert.equal(response.status, 413);
+  assert.deepEqual((await response.json() as { error: unknown }).error, { code: 'package_too_large', message: 'The package is 32.1 MiB; the limit is 32 MiB.' });
+  assert.deepEqual((await (await mf.getD1Database('PNEUMA_SPACE_DB')).prepare('SELECT count(*) AS n FROM uploads WHERE app_id=?').bind(app.id).first()), { n: 0 });
+});
+test('CF-40 sign-in and /me return the package limit in bytes', async () => {
+  const client = await identity();
+  const login = await request('/auth/login', undefined, { account: client.id, key: client.key });
+  assert.equal(login.status, 200);
+  assert.deepEqual((await login.json() as { limits: unknown }).limits, { packageBytes: 32 * 1024 * 1024 });
+  assert.deepEqual((await (await request('/me', client)).json() as { limits: unknown }).limits, { packageBytes: 32 * 1024 * 1024 });
+});
+const service = { contract: 'pneuma-space.cf/1', runtime: 'node', entry: 'server.mjs', capabilities: {} };
+test('CF-40 an upload ticket for a Node app without a static directory over 4 MiB answers 413 and reserves nothing', async () => {
+  const client = await identity(), app = await created(client);
+  const response = await request('/apps/' + app.id + '/uploads', client, { manifest: service, digest: hash('node'), bytes: 4 * 1024 * 1024 + 1 });
+  assert.equal(response.status, 413);
+  assert.deepEqual((await response.json() as { error: unknown }).error, { code: 'package_too_large', message: 'The package, which the runner boots whole without a static directory, is 4.1 MiB; the limit is 4 MiB.' });
+  assert.deepEqual((await (await mf.getD1Database('PNEUMA_SPACE_DB')).prepare('SELECT count(*) AS n FROM uploads WHERE app_id=?').bind(app.id).first()), { n: 0 });
+});
+test('CF-40 a Node release whose files outside its static directory exceed 4 MiB answers 413 and writes nothing', async () => {
+  const client = await identity(), app = await created(client), manifest = { ...service, capabilities: { static: { dir: 'public' } } };
+  const bytes = JSON.stringify({ manifest, files: [
+    { path: 'server.mjs', body: Buffer.from('export {};').toString('base64'), contentType: 'text/javascript' },
+    { path: 'lib/vendor.mjs', body: randomBytes(3 * 1024 * 1024 + 3).toString('base64'), contentType: 'text/javascript' },
+    { path: 'public/index.html', body: Buffer.from('Page').toString('base64'), contentType: 'text/html' },
+  ] });
+  const ticket = await (await request('/apps/' + app.id + '/uploads', client, { manifest, digest: hash(bytes), bytes: Buffer.byteLength(bytes) })).json() as { url: string; uploadId: string };
+  await (await artifacts()).put(new URL(ticket.url).pathname.slice('/artifacts/'.length), bytes);
+  const response = await request('/apps/' + app.id + '/releases', client, { uploadId: ticket.uploadId });
+  assert.equal(response.status, 413);
+  assert.deepEqual((await response.json() as { error: unknown }).error, { code: 'package_too_large', message: 'The code outside public/, which the runner boots, is 4.1 MiB; the limit is 4 MiB.' });
+  assert.equal((await detail(client, app)).current, null);
+  assert.deepEqual((await (await artifacts()).list({ prefix: 'apps/' + app.id + '/artifacts/' })).objects, []);
 });
 test('CF-32 a release that fails unexpectedly answers 500 with a request id that the audit keeps with the error', async () => {
   const client = await identity(), app = await created(client), { uploadId } = await upload(client, app);

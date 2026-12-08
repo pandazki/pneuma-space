@@ -1,13 +1,25 @@
-import { CAPABILITIES, type Actor, type AppPackage, type AppRow, type AppSnapshot, type Artifact, type Manifest, type PackageFile, fail } from './model.ts';
+import { CAPABILITIES, MAX_PACKAGE_MIB, type Actor, type AppPackage, type AppRow, type AppSnapshot, type Artifact, type Manifest, type PackageFile, fail, packageBytes } from './model.ts';
 import { authorizeApp } from './auth.ts';
 import { cellValue, audit } from './directory.ts';
 import { nextSchedule } from './cron.ts';
 import { expectKind, statedEphemeral } from './ephemeral.ts';
 import { managerChange, mustName } from './manager.ts';
 import { signR2 } from './s3.ts';
-import { boundedBody, id, integer, record, safePath, sha, text } from './util.ts';
+import { id, integer, record, safePath, sha, text } from './util.ts';
 
-const PACKAGE_LIMIT = 4 * 1024 * 1024;
+const MiB = 1024 * 1024;
+/** runner/package.mjs refuses a larger package, and ADR 0054 keeps that runner image. */
+const BOOT_LIMIT = 4 * MiB;
+function packageLimit(env: Env): number {
+  return packageBytes(env) ?? fail(503, 'package_config', 'PNEUMA_SPACE_PACKAGE_MIB must be a whole number from 1 to ' + MAX_PACKAGE_MIB + '.');
+}
+function fits(bytes: number, limit: number, what: string): void {
+  if (bytes > limit) fail(413, 'package_too_large', what + ' is ' + Math.ceil(bytes / MiB * 10) / 10 + ' MiB; the limit is ' + limit / MiB + ' MiB.');
+}
+/** A Node app boots its files outside the static directory, and its whole package without one (ADR 0050). */
+function bootFits(bytes: number, dir: string | undefined): void {
+  fits(bytes, BOOT_LIMIT, dir ? 'The code outside ' + dir + '/, which the runner boots,' : 'The package, which the runner boots whole without a static directory,');
+}
 export function parseManifest(value: unknown): Manifest {
   const input = record(value);
   if (Object.keys(input).some(k => !['contract', 'runtime', 'entry', 'capabilities'].includes(k))) fail(400, 'manifest', 'Unknown manifest field.');
@@ -56,15 +68,12 @@ export function parsePackage(value: unknown): AppPackage {
   const input = record(value), manifest = parseManifest(input.manifest);
   if (Object.keys(input).some(k => !['manifest', 'files'].includes(k)) || !Array.isArray(input.files) || !input.files.length || input.files.length > 256) fail(400, 'package', 'Package must contain 1–256 files.');
   const seen = new Set<string>(), files: PackageFile[] = [];
-  let size = 0;
   for (const value of input.files) {
     const file = record(value), path = safePath(file.path);
     if (seen.has(path)) fail(400, 'package', 'Duplicate package path.');
     seen.add(path);
     // Not /^(?:[A-Za-z0-9+/]{4})*…$/: its backtracking overflows V8's stack on a body of about 5 MiB.
     if (typeof file.body !== 'string' || file.body.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.body)) fail(400, 'package', 'File body must be base64.');
-    size += file.body.length;
-    if (size > PACKAGE_LIMIT) fail(413, 'package', 'Package is too large.');
     files.push({ path, body: file.body, contentType: text(file.contentType ?? 'application/octet-stream', 'content type', 150) });
   }
   if (manifest.runtime === 'node' && !seen.has(manifest.entry)) fail(400, 'entry', 'Application entry file is missing.');
@@ -72,6 +81,7 @@ export function parsePackage(value: unknown): AppPackage {
   return { manifest, files };
 }
 export async function readPackage(env: Env, artifact: Artifact): Promise<AppPackage> {
+  fits(artifact.bytes, packageLimit(env), 'The package');
   return checkPackage(await env.PNEUMA_SPACE_ARTIFACTS.get(artifact.key), artifact);
 }
 /** The bytes are unreachable once decoded and the text once parsed, so at most two copies of the package are alive. */
@@ -85,7 +95,7 @@ async function packageText(object: R2ObjectBody, digest: string): Promise<string
   return new TextDecoder().decode(bytes);
 }
 async function checkPackage(object: R2ObjectBody | null, artifact: Artifact): Promise<AppPackage> {
-  if (!object || object.size > PACKAGE_LIMIT || object.size !== artifact.bytes) fail(409, 'artifact', 'Application package is missing or has changed.');
+  if (!object || object.size !== artifact.bytes) fail(409, 'artifact', 'Application package is missing or has changed.');
   const parsed = parsePackage(await packageValue(object, artifact.digest));
   if (JSON.stringify(parsed.manifest) !== JSON.stringify(artifact.manifest)) fail(409, 'manifest', 'Package manifest does not match its release.');
   return parsed;
@@ -93,7 +103,9 @@ async function checkPackage(object: R2ObjectBody | null, artifact: Artifact): Pr
 export async function beginUpload(env: Env, actor: Actor, app: AppRow, body: Record<string, unknown>, named: string | null): Promise<unknown> {
   const manifest = parseManifest(body.manifest), digest = text(body.digest, 'digest', 64);
   if (!/^[a-f0-9]{64}$/.test(digest)) fail(400, 'digest', 'Use a SHA-256 digest.');
-  const bytes = integer(body.bytes, 'package size', 1, PACKAGE_LIMIT), ephemeral = statedEphemeral(body.ephemeral);
+  const bytes = integer(body.bytes, 'package size', 1, Number.MAX_SAFE_INTEGER), ephemeral = statedEphemeral(body.ephemeral);
+  fits(bytes, packageLimit(env), 'The package');
+  if (manifest.runtime === 'node' && !manifest.capabilities.static) bootFits(bytes, undefined);
   if (manifest.capabilities.rtc && (!env.PNEUMA_SPACE_TURN_KEY_ID || !env.PNEUMA_SPACE_TURN_API_TOKEN)) fail(409, 'rtc_unconfigured', 'TURN has not been configured.');
   // Here and not in parseManifest, which also reads releases published before ADR 0050; they boot their whole package.
   if (manifest.runtime === 'node' && manifest.capabilities.static && manifest.entry.startsWith(manifest.capabilities.static.dir + '/')) fail(400, 'entry', 'The entry must lie outside the static directory: its files are served from storage and are not in the container.');
@@ -136,7 +148,9 @@ export async function prepareUploadArtifact(env: Env, actor: Actor, appId: strin
   if (!upload) fail(404, 'upload', 'Upload not found.');
   if (upload.generation !== generation) fail(409, 'retired', 'Application changed after this upload began.');
   admit();
-  const manifest = parseManifest(JSON.parse(upload.manifest_json));
+  const manifest = parseManifest(JSON.parse(upload.manifest_json)), dir = manifest.capabilities.static?.dir;
+  fits(upload.bytes, packageLimit(env), 'The package');
+  if (manifest.runtime === 'node' && !dir) bootFits(upload.bytes, undefined);
   const key = 'apps/' + appId + '/artifacts/' + upload.digest + '/package.json';
   const artifact: Artifact = { digest: upload.digest, bytes: upload.bytes, key, manifest };
   const stored = await env.PNEUMA_SPACE_ARTIFACTS.get(key);
@@ -145,15 +159,18 @@ export async function prepareUploadArtifact(env: Env, actor: Actor, appId: strin
   else {
     if (upload.expires_at < Date.now()) fail(409, 'upload_expired', 'Upload has expired.');
     const object = await env.PNEUMA_SPACE_ARTIFACTS.get(upload.object_key);
-    if (!object || object.size !== upload.bytes || object.size > PACKAGE_LIMIT) fail(409, 'upload_missing', 'Package upload is missing or has an unexpected size.');
+    if (!object || object.size !== upload.bytes) fail(409, 'upload_missing', 'Package upload is missing or has an unexpected size.');
     pkg = parsePackage(await packageValue(object, upload.digest));
     if (JSON.stringify(pkg.manifest) !== JSON.stringify(manifest)) fail(409, 'manifest', 'Uploaded manifest does not match.');
     await authorizeApp(env, actor, appId, 'publish');
   }
-  const dir = manifest.capabilities.static?.dir;
   let code: Promise<unknown> | null = null;
   if (dir && manifest.runtime === 'node') {
-    const bytes = new TextEncoder().encode(JSON.stringify({ manifest: pkg.manifest, files: pkg.files.filter(file => !file.path.startsWith(dir + '/')) }));
+    const files = pkg.files.filter(file => !file.path.startsWith(dir + '/'));
+    // The bodies alone are a lower bound, so an oversized code package is refused before it is serialized beside the parsed one.
+    bootFits(files.reduce((sum, file) => sum + file.body.length, 0), dir);
+    const bytes = new TextEncoder().encode(JSON.stringify({ manifest: pkg.manifest, files }));
+    bootFits(bytes.length, dir);
     const digest = await sha(bytes);
     // Named by its own digest: the same upload published again after its encoding changed gets a new object, not a stale one.
     artifact.code = { key: 'apps/' + appId + '/artifacts/' + artifact.digest + '/code/' + digest + '.json', digest };
