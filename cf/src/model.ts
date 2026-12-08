@@ -48,6 +48,7 @@ export const SETTINGS = {
   'max-awake': { variable: 'PNEUMA_SPACE_MAX_AWAKE', max: Number.MAX_SAFE_INTEGER },
   'max-requests-per-day': { variable: 'PNEUMA_SPACE_MAX_REQUESTS_PER_DAY', max: Number.MAX_SAFE_INTEGER },
   'max-storage-gib': { variable: 'PNEUMA_SPACE_MAX_STORAGE_GIB', max: Math.floor(Number.MAX_SAFE_INTEGER / 1024 ** 3) },
+  'releases-kept': { variable: 'PNEUMA_SPACE_RELEASES_KEPT', max: 1000 },
 } as const satisfies Record<string, { variable: keyof Env; max: number }>;
 export type Setting = keyof typeof SETTINGS;
 export const MAX_PACKAGE_MIB = SETTINGS['package-mib'].max;

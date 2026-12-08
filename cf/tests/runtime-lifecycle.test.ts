@@ -147,7 +147,7 @@ before(async () => {
   assert.ok(address && typeof address !== 'string');
   const triggerWorker = `export default {fetch(request) {return fetch('http://127.0.0.1:${address.port}' + new URL(request.url).pathname, request)}};`;
   mf = new Miniflare(convertV4MiniflareOptions({ workers: [
-    { name: 'runtime-tests', modules: true, script: bundled.outputFiles[0].text, compatibilityDate: '2026-11-13', compatibilityFlags: ['nodejs_compat'], durableObjects: { PNEUMA_SPACE_APPS: { className: 'AppCell', useSQLite: true } }, d1Databases: ['PNEUMA_SPACE_DB'], r2Buckets: ['PNEUMA_SPACE_ARTIFACTS', 'PNEUMA_SPACE_OBJECTS'], serviceBindings: {TEST_TRIGGER: 'held-trigger'}, bindings: {PNEUMA_SPACE_CONTROL_ORIGIN: 'http://test', PNEUMA_SPACE_PACKAGE_MIB: '4'} },
+    { name: 'runtime-tests', modules: true, script: bundled.outputFiles[0].text, compatibilityDate: '2026-11-13', compatibilityFlags: ['nodejs_compat'], durableObjects: { PNEUMA_SPACE_APPS: { className: 'AppCell', useSQLite: true } }, d1Databases: ['PNEUMA_SPACE_DB'], r2Buckets: ['PNEUMA_SPACE_ARTIFACTS', 'PNEUMA_SPACE_OBJECTS'], serviceBindings: {TEST_TRIGGER: 'held-trigger'}, bindings: {PNEUMA_SPACE_CONTROL_ORIGIN: 'http://test', PNEUMA_SPACE_PACKAGE_MIB: '4', PNEUMA_SPACE_RELEASES_KEPT: '16'} },
     { name: 'held-trigger', modules: true, script: triggerWorker, compatibilityDate: '2026-11-13' },
   ] }));
   const db = await mf.getD1Database('PNEUMA_SPACE_DB');

@@ -251,3 +251,9 @@ test('CF-41 the installer refuses a quota maximum that is not a whole number fro
   for (const value of ['0', '-1', '4.5', '08', 'lots', String(2 ** 53)]) assert.throws(() => parseInstallArgs(args(value)), Stop, value);
   assert.equal(parseInstallArgs(args('4096')).settings['max-storage-gib'], '4096');
 });
+
+test('CF-42 the installer refuses a release count outside 1 to 1000', () => {
+  const args = (value: string) => ['space.example.com', '--prefix', 'space-test', '--releases-kept', value];
+  for (const value of ['0', '1001', '2.5']) assert.throws(() => parseInstallArgs(args(value)), Stop, value);
+  assert.equal(parseInstallArgs(args('16')).settings['releases-kept'], '16');
+});
