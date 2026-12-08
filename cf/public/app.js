@@ -14,7 +14,7 @@ const knownStates = {
   ready: ['已就绪','Ready'], pending: ['待就绪','Pending'], failed: ['失败','Failed'], due: ['待执行','Due'], delivering: ['执行中','Delivering'], done: ['完成','Done'], cancelled: ['已取消','Cancelled'],
   reachable: ['可连接','Reachable'], configured: ['已配置','Configured'], unconfigured: ['未配置','Not configured'],
   admin: ['管理员','Administrator'], member: ['成员','Member'], active: ['有效','Active'], revoked: ['已撤销','Revoked'], disabled: ['已停用','Disabled'], expired: ['已过期','Expired'],
-  ok: ['成功','Succeeded'], redeemed: ['已兑换','Redeemed'],
+  ok: ['成功','Succeeded'], error: ['失败','Failed'], started: ['已开始','Started'], redeemed: ['已兑换','Redeemed'],
 };
 function word(value) { return knownStates[value] ? tr(...knownStates[value]) : String(value ?? ''); }
 function h(tag, attrs = {}, ...children) {
@@ -42,6 +42,7 @@ function icon(name) {
     usage: 'M4 20V10 M10 20V4 M16 20v-7 M22 20H2',
     chevron: 'm6 9 6 6 6-6',
     next: 'm9 6 6 6-6 6',
+    copy: 'M8 8h12v13H8z M16 8V3H3v13h5',
     back: 'm15 6-6 6 6 6',
     more: 'M5 12h.01 M12 12h.01 M19 12h.01',
   };
@@ -73,7 +74,7 @@ const link = (label, href, cls = 'btn ghost small') => h('a', { href, class: cls
 const chip = value => h('span', { class: 'chip' }, value);
 const empty = (label, action) => h('div', { class: 'empty' }, h('b', {}, label), action);
 function statusBadge(value) {
-  const tone = ['awake','done','ready','active','reachable','configured','ok'].includes(value) ? 'good' : ['failed','quarantined','disabled'].includes(value) ? 'bad' : ['waking','draining','pending','purging','due','delivering','unconfigured'].includes(value) ? 'warn' : '';
+  const tone = ['awake','done','ready','active','reachable','configured','ok'].includes(value) ? 'good' : ['failed','error','quarantined','disabled'].includes(value) ? 'bad' : ['started','waking','draining','pending','purging','due','delivering','unconfigured'].includes(value) ? 'warn' : '';
   return h('span', { class: `st ${tone}` }, word(value));
 }
 function stamp(value) { return value == null ? tr('未记录','Not recorded') : new Date(value).toLocaleString(state.lang === 'zh' ? 'zh-CN' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }); }
@@ -151,7 +152,7 @@ function region(paths, draw, shape = 'rows', options = {}) {
     fill(node, children); node.removeAttribute('aria-busy');
     node.classList.toggle('enter', enter);
   }
-  function quiet() { return !dirty && !node.contains(document.activeElement) && !node.querySelector('[aria-expanded="true"],[aria-busy="true"]'); }
+  function quiet() { return !dirty && !node.contains(document.activeElement) && !node.querySelector('[aria-expanded="true"],[aria-busy="true"],.audit-row[open]'); }
   function load(force = false) {
     const mine = ++ticket;
     return Promise.all(list.map(path => read(path, owner))).then(async values => {
@@ -1229,12 +1230,60 @@ function tenantsPage(content) {
 function resourcesPage(content) {
   append(content,[pagehead(tr('平台资源','Platform resources'),tr('Cloudflare 绑定、资源清单与已采集的状态。','Cloudflare bindings, resource inventory and collected state.'),refreshButton()),section(1,tr('实际资源','Observed resources'),tr('未采集的指标不显示为正常，也不生成估算值。','Uncollected metrics are not reported as healthy or replaced with estimates.'),region('/admin/resources',resources => h('div',{ class:'card' },recordCards(resources)),'facts'))]);
 }
+const auditActions = {
+  'app.create':['创建项目','Create project'], 'app.publish':['发布项目','Publish project'], 'app.discard':['丢弃临时项目','Discard temporary project'],
+  'app.expire':['临时项目到期','Temporary project expiry'], 'app.remove':['下线项目','Remove project'], 'app.resume':['恢复项目','Resume project'],
+  'app.purge':['清除项目','Purge project'], 'app.rollback':['回滚项目','Roll back project'], 'app.policy':['修改运行策略','Change runtime policy'],
+  'app.wake':['唤醒项目','Wake project'], 'app.sleep':['休眠项目','Put project to sleep'], 'app.restart':['重启项目','Restart project'],
+  'app.kill':['强制终止运行','Kill runtime'], 'app.unquarantine':['解除隔离','Lift quarantine'], 'app.manager':['清除管理方','Clear manager'],
+  'job.create':['调用任务','Invoke job'], 'tenant.quota':['调整租户配额','Change tenant quota'], 'account.update':['更新账号','Update account'],
+  'member.set':['设置成员角色','Set member role'], 'member.remove':['移除成员','Remove member'], 'token.create':['创建凭据','Create credential'],
+  'token.revoke':['撤销凭据','Revoke credential'], 'invitation.create':['创建邀请','Create invitation'], 'invitation.revoke':['撤销邀请','Revoke invitation'],
+  'request.error':['控制请求出错','Control request failed'],
+};
+function auditId(label,value) {
+  const feedback = h('span',{ class:'hint',role:'status' });
+  const copy = btn(icon('copy'),async () => {
+    try { await navigator.clipboard.writeText(value); fill(feedback,tr('已复制','Copied')); }
+    catch { fill(feedback,tr('请选中并复制 ID','Select and copy the ID')); }
+  },'ghost small ibtn');
+  copy.title = tr('复制','Copy') + ' ' + label;
+  copy.setAttribute('aria-label',copy.title);
+  return h('span',{ class:'toolbar' },h('code',{},value),copy,feedback);
+}
+function auditRow(record) {
+  const action = record.action || record.type || record.event, at = record.at ?? record.createdAt;
+  let detail = record.detail;
+  if (typeof detail === 'string' && detail.startsWith('{')) {
+    try { detail = JSON.parse(detail); } catch { /* Older rows can contain truncated JSON. */ }
+  }
+  const expiry = action === 'app.create' && Number.isFinite(detail?.expiresAt);
+  const verb = expiry ? tr('创建临时项目','Create temporary project') : Object.hasOwn(auditActions,action) ? tr(...auditActions[action]) : action;
+  const release = action === 'app.publish' && Number.isSafeInteger(detail?.release) ? 'r' + detail.release : null;
+  const project = record.appName || record.appId;
+  const title = [verb,project].filter(Boolean).join(' ') + (release ? ' · ' + release : '');
+  const actor = record.actorId === 'platform' ? tr('平台','Platform') : record.actorName || record.actorId;
+  const byline = [actor,record.tenantName || record.tenantId,expiry ? tr('到期时间 ','Expires ') + stamp(detail.expiresAt) : null].filter(Boolean).join(' · ');
+  const summary = h('summary',{},icon('next'),h('span',{ class:'grow' },
+    h('span',{ class:'toolbar' },h('span',{ class:'row-title' },title),record.result ? statusBadge(record.result) : null),
+    byline ? h('span',{ class:'meta hint' },byline) : null),h('small',{ class:'when' },time(at)));
+  const row = h('details',{ class:'audit-row' },summary);
+  row.addEventListener('toggle',() => {
+    if (!row.open || row.childElementCount > 1) return;
+    const entries = [
+      [tr('发生时间','Time'),new Date(at).toLocaleString(state.lang === 'zh' ? 'zh-CN' : 'en-GB',{ dateStyle:'medium',timeStyle:'long' })],
+      [tr('操作代码','Action code'),h('code',{},action)],
+    ];
+    for (const [label,id] of [[tr('项目 ID','Project ID'),record.appId],[tr('操作者 ID','Actor ID'),record.actorId],[tr('租户 ID','Tenant ID'),record.tenantId]]) {
+      if (id) entries.push([label,auditId(label,id)]);
+    }
+    if (record.detail) entries.push([tr('原始详情','Raw detail'),h('code',{ class:'audit-raw' },typeof record.detail === 'string' ? record.detail : JSON.stringify(record.detail))]);
+    row.append(facts(entries));
+  });
+  return row;
+}
 function auditRows(rows) {
-  if (!rows.length) return empty(tr('暂无审计记录。','No audit records.'));
-  return h('div',{ class:'card audit' },[...rows].sort((a,b) => (b.at ?? b.createdAt)-(a.at ?? a.createdAt)).map(record => h('div',{ class:'audit-row' },
-    h('div',{ class:'grow' },h('div',{ class:'toolbar' },chip(record.action || record.type || record.event),record.result ? statusBadge(record.result) : null),
-      h('div',{ class:'meta hint' },[['actorId',tr('操作者','Actor')],['tenantId',tr('租户','Tenant')],['appId',tr('项目','Project')],['detail',tr('详情','Detail')]].filter(([key]) => record[key]).map(([key,name]) => h('span',{},name,' ',h('code',{},String(record[key])))))),
-    h('small',{ class:'when' },time(record.at || record.createdAt)))));
+  return rows.length ? h('div',{ class:'card audit' },rows.map(auditRow)) : empty(tr('暂无审计记录。','No audit records.'));
 }
 function auditPage(content) {
   const path = route().admin ? '/admin/audit' : tenantPath('/audit');

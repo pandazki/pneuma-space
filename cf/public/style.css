@@ -79,7 +79,19 @@ dialog { border: 0; padding: 0; max-width: min(560px,calc(100vw - 32px)); width:
 .record-item:last-child { border-bottom: 0; padding-bottom: 0; }
 .pending-secrets { padding: 24px 32px 0; }
 .user-name { min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.audit { padding-block: 4px; } .audit-row { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--line); } .audit-row:last-child { border: 0; } .audit-row .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; } .audit-row .when { flex-shrink: 0; }
+.audit { padding-block: 4px; }
+.audit-row { border-bottom: 1px solid var(--line); }
+.audit-row:last-child { border: 0; }
+.audit-row > summary { display: flex; align-items: flex-start; gap: 8px; padding: 12px 0; border-radius: 6px; cursor: pointer; list-style: none; }
+.audit-row > summary::-webkit-details-marker { display: none; }
+.audit-row > summary:hover { background: var(--inset); }
+.audit-row > summary > .icon { margin-top: 2px; color: var(--ink-3); }
+.audit-row[open] > summary > .icon { transform: rotate(90deg); }
+.audit-row .meta { display: block; margin-top: 2px; overflow-wrap: anywhere; }
+.audit-row .when { flex-shrink: 0; }
+.audit-row > .facts { margin: 0 0 12px 24px; padding: 12px; border-radius: 8px; background: var(--inset); grid-template-columns: repeat(auto-fit,minmax(min(100%,290px),1fr)); gap: 8px 16px; }
+.audit-row .fact:has(.audit-raw) { grid-column: 1 / -1; }
+.audit-raw { white-space: pre-wrap; }
 .topbar > .listbox { max-width: calc(100% - 100px); }
 ::selection { color: var(--ink); background: var(--accent-tint); }
 input, textarea { caret-color: var(--accent-ink); }
@@ -122,7 +134,7 @@ a { text-underline-offset: 3px; }
   .row > .toolbar { width: 100%; }
   .row > .project-mark + .grow { min-width: calc(100% - 60px); }
   .logline { grid-template-columns: 1fr auto; gap: 4px 8px; }
-  .audit-row { flex-wrap: wrap; } .audit-row .when { order: -1; width: 100%; }
+  .audit-row > .facts { margin-left: 0; grid-template-columns: minmax(0,1fr); }
   .logline > :last-child { grid-column: 1 / -1; }
   .auth-card { padding: 24px; }
   .table-wrap { overflow: visible; box-shadow: none; }

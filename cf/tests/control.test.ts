@@ -535,6 +535,30 @@ test('CF-29 creation records the end and discard is audited', async () => {
   assert.deepEqual((await auditRows(app, 'app.discard')).map(row => [row.user_id, row.result]), [[client.id, 'ok']]);
 });
 
+test('CF-29 the audit names a discarded project by its original ID after its name is reused', async () => {
+  const client = await identity(), app = await created(client, { ephemeral: {} });
+  assert.equal((await request('/apps/' + app.id + '/actions', client, { type: 'discard' })).status, 200);
+  await created(client, { name: app.name });
+  const response = await request('/tenants/' + client.tenant + '/audit', client);
+  const { items } = await response.json() as { items: { action: string; appId: string; appName: string; actorName: string; tenantName: string }[] };
+  const discard = items.find(row => row.action === 'app.discard');
+  assert.deepEqual([discard?.appId, discard?.appName, discard?.actorName, discard?.tenantName], [app.id, app.name, client.id, client.tenant]);
+});
+
+test('CF-03 tenant audit only resolves actors in its member directory', async () => {
+  const client = await identity();
+  const app = await created({ ...owner, tenant: client.tenant });
+  for (const [path, reader, expected] of [
+    ['/tenants/' + client.tenant + '/audit', client, null],
+    ['/admin/audit', owner, owner.id],
+  ] as const) {
+    const response = await request(path, reader);
+    const { items } = await response.json() as { items: { appId: string; actorId: string; actorName: string | null }[] };
+    const entry = items.find(row => row.appId === app.id);
+    assert.deepEqual([entry?.actorId, entry?.actorName], [owner.id, expected]);
+  }
+});
+
 test('CF-30 an app created with a manager returns it in list and detail, its url as the URL parser writes it', async () => {
   const client = await identity(), app = await created(client, { manager: { name: 'deployer', url: 'HTTPS://Deploy.Test/board' } });
   const manager = { name: 'deployer', url: 'https://deploy.test/board' };
