@@ -289,10 +289,13 @@ test('CF-06 a release from an upload serves every file of its static directory',
   assert.equal((await request('/apps/' + app.id + '/releases', client, { uploadId })).status, 200);
   for (const path of paths) assert.equal(await (await mf.dispatchFetch(origin + '/apps/' + app.name + '/' + path, { headers: { cookie: client.cookie } })).text(), 'File ' + path);
 });
-test('CF-40 a package at the package limit whose static directory holds a 23 MiB file publishes it byte for byte', async () => {
-  const client = await identity(), app = await created(client), blob = randomBytes(23 * 1024 * 1024);
-  // No API gives an app more than its 10 MiB allocation, which every upload draws on (CF-20).
-  await (await mf.getD1Database('PNEUMA_SPACE_DB')).prepare('UPDATE apps SET storage_bytes=? WHERE id=?').bind(32 * 1024 * 1024, app.id).run();
+test('CF-40 a new app has room for four packages at the limit within its share of the space, and one at the limit whose static directory holds a 23 MiB file publishes it byte for byte', async () => {
+  const client = await identity(), db = await mf.getD1Database('PNEUMA_SPACE_DB'), blob = randomBytes(23 * 1024 * 1024);
+  assert.equal((await db.prepare('SELECT storage_bytes AS bytes FROM apps WHERE id=?').bind((await created(client)).id).first())?.bytes, 10 * 1024 * 1024);
+  // The owner raises the space's storage under Tenants & quotas.
+  await db.prepare('UPDATE tenants SET storage_limit=? WHERE id=?').bind(1024 * 1024 * 1024, client.tenant).run();
+  const app = await created(client);
+  assert.equal((await db.prepare('SELECT storage_bytes AS bytes FROM apps WHERE id=?').bind(app.id).first())?.bytes, 4 * 32 * 1024 * 1024);
   const files = [{ path: 'public/index.html', body: Buffer.from('Page').toString('base64'), contentType: 'text/html' }, { path: 'public/blob.bin', body: blob.toString('base64'), contentType: 'application/octet-stream' }];
   const filler = { path: 'public/filler.bin', body: '', contentType: 'application/octet-stream' }, room = 32 * 1024 * 1024 - Buffer.byteLength(JSON.stringify({ manifest: page, files: [...files, filler] }));
   files.push({ ...filler, body: randomBytes(Math.floor(room / 4) * 3).toString('base64') });
