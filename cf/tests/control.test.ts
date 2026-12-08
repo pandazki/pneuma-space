@@ -501,7 +501,7 @@ test('CF-42 an app keeps its newest releases, and an older release, its package,
   }
   const kept = digests.slice(3).sort();
   assert.deepEqual((await detail(client, app)).releases.map(r => (r as { number: number }).number).sort((a, b) => a - b), Array.from({ length: 16 }, (_, i) => i + 4));
-  const rows = (await db.prepare('SELECT digest,bytes FROM uploads WHERE app_id=?').bind(app.id).all<{ digest: string; bytes: number }>()).results;
+  const rows: { digest: string; bytes: number }[] = (await db.prepare('SELECT digest,bytes FROM uploads WHERE app_id=?').bind(app.id).all<{ digest: string; bytes: number }>()).results;
   assert.deepEqual(rows.map(row => row.digest).sort(), kept);
   const listed = await bucket.list({ prefix: 'apps/' + app.id + '/artifacts/', delimiter: '/' });
   assert.deepEqual(listed.delimitedPrefixes.map(prefix => prefix.split('/').at(-2)).sort(), kept);
